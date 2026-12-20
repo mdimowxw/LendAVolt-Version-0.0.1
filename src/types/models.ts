@@ -1,5 +1,12 @@
 export type PlatformType = 'android' | 'ios';
 export type ShareMethod = 'wireless' | 'wired';
+export type GearOption =
+  | 'power_bank'
+  | 'usb_c'
+  | 'micro_usb'
+  | 'lightning'
+  | 'wall_adapter'
+  | 'qi_pad';
 export type PowerSpeed = 'standard' | 'fast' | 'eco';
 export type RequestState = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'in_session' | 'completed';
 export type SessionState = 'active' | 'completed' | 'stopped_threshold' | 'reported';
@@ -15,11 +22,13 @@ export interface MemberProfile {
   osPlatform: PlatformType;
   supportsReverseWireless: boolean;
   supportsUsbCPd: boolean;
+  offeredGear?: GearOption[];
   availableForSharing: boolean;
   currentBatteryPct: number;
   shareUntilPct: number;
   minPreservePct: number;
   preferredSpeed: PowerSpeed;
+  batteryCapacityMah?: number;
   maxShareMah?: number;
   approxLat?: number;
   approxLng?: number;

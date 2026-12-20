@@ -4,6 +4,8 @@ import {
   BatteryCharging,
   Cable,
   Clock,
+  Cpu,
+  Plug,
   ShieldCheck,
   Wifi,
   Zap,
@@ -12,9 +14,15 @@ import { BatteryRing } from './BatteryRing';
 import {
   calculateEstimatedMinutes,
   calculateShareableMah,
+  estimateBatteryCapacityMah,
+  formatDurationMinutes,
   getTrustLabel,
 } from '../lib/deviceBattery';
+import { GEAR_OPTIONS, sanitizeGearList } from '../lib/gear';
+import type { HardwareBatteryInfo } from '../lib/nativeBattery';
+import { clampNumber, VALIDATION_LIMITS } from '../lib/validation';
 import type {
+  GearOption,
   MemberProfile,
   PowerRequest,
   PowerSession,
@@ -25,6 +33,8 @@ interface HomeViewProps {
   profile: MemberProfile;
   batterySupported: boolean;
   isChargingDevice: boolean;
+  dischargingMinutes: number | null;
+  hardwareInfo: HardwareBatteryInfo | null;
   activeSession: PowerSession | null;
   pendingIncomingCount: number;
   nearbyAvailableCount: number;
@@ -38,6 +48,8 @@ export function HomeView({
   profile,
   batterySupported,
   isChargingDevice,
+  dischargingMinutes,
+  hardwareInfo,
   activeSession,
   pendingIncomingCount,
   nearbyAvailableCount,
@@ -46,16 +58,37 @@ export function HomeView({
   onOpenRequests,
   onOpenActiveSession,
 }: HomeViewProps) {
+  const effectiveCapacityMah =
+    profile.batteryCapacityMah && profile.batteryCapacityMah >= VALIDATION_LIMITS.batteryCapacityMin
+      ? profile.batteryCapacityMah
+      : hardwareInfo?.designCapacityMah && hardwareInfo.designCapacityMah >= VALIDATION_LIMITS.batteryCapacityMin
+        ? hardwareInfo.designCapacityMah
+        : estimateBatteryCapacityMah(profile.deviceModel);
+
+  const offeredGear = sanitizeGearList(profile.offeredGear);
   const [draftCurrent, setDraftCurrent] = useState(profile.currentBatteryPct);
   const [draftShareUntil, setDraftShareUntil] = useState(profile.shareUntilPct);
   const [draftMinPreserve, setDraftMinPreserve] = useState(profile.minPreservePct);
+  const [editingCapacity, setEditingCapacity] = useState(false);
+  const [capacityInput, setCapacityInput] = useState(String(effectiveCapacityMah));
   const saveTimerRef = useRef<number | null>(null);
+
+  const toggleGear = (gearId: GearOption) => {
+    const next = offeredGear.includes(gearId)
+      ? offeredGear.filter((g) => g !== gearId)
+      : [...offeredGear, gearId];
+    void onUpdatePrefs({ offeredGear: next });
+  };
 
   useEffect(() => {
     setDraftCurrent(profile.currentBatteryPct);
     setDraftShareUntil(profile.shareUntilPct);
     setDraftMinPreserve(profile.minPreservePct);
   }, [profile.currentBatteryPct, profile.shareUntilPct, profile.minPreservePct]);
+
+  useEffect(() => {
+    setCapacityInput(String(effectiveCapacityMah));
+  }, [effectiveCapacityMah]);
 
   useEffect(() => {
     return () => {
@@ -74,6 +107,18 @@ export function HomeView({
     }, 650);
   };
 
+  const handleSaveCapacity = () => {
+    const parsed = Number(capacityInput);
+    const clamped = clampNumber(
+      Number.isFinite(parsed) && parsed > 0 ? parsed : effectiveCapacityMah,
+      VALIDATION_LIMITS.batteryCapacityMin,
+      VALIDATION_LIMITS.batteryCapacityMax,
+    );
+    setCapacityInput(String(clamped));
+    setEditingCapacity(false);
+    void onUpdatePrefs({ batteryCapacityMah: clamped });
+  };
+
   const shareablePct = Math.max(0, draftCurrent - draftShareUntil);
   const estimatedMin = calculateEstimatedMinutes(
     draftCurrent,
@@ -83,7 +128,9 @@ export function HomeView({
   const shareableMah = calculateShareableMah(
     draftCurrent,
     draftShareUntil,
+    effectiveCapacityMah,
   );
+  const osRemainingLabel = formatDurationMinutes(dischargingMinutes);
 
   const trustLabel = getTrustLabel(profile.trustScore, profile.reviewCount);
 
@@ -161,8 +208,8 @@ export function HomeView({
               </h2>
               <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] mt-0.5">
                 {batterySupported
-                  ? 'Live reading from Android device'
-                  : 'Manual estimate (browser API unavailable)'}
+                  ? `Live${isChargingDevice ? ' · Charging' : ''} · ${profile.deviceModel || 'Android device'}`
+                  : `Manual estimate · ${profile.deviceModel || 'Device'}`}
               </p>
             </div>
             <button
@@ -195,8 +242,49 @@ export function HomeView({
                   {shareablePct}%
                 </span>
               </div>
+              <div className="flex items-center justify-between gap-2 border-b border-[#E7EDE8] dark:border-[#1A221D] pb-2">
+                <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">Battery size</span>
+                {editingCapacity ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={VALIDATION_LIMITS.batteryCapacityMin}
+                      max={VALIDATION_LIMITS.batteryCapacityMax}
+                      value={capacityInput}
+                      onChange={(e) => setCapacityInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSaveCapacity();
+                        if (e.key === 'Escape') {
+                          setCapacityInput(String(effectiveCapacityMah));
+                          setEditingCapacity(false);
+                        }
+                      }}
+                      aria-label="Battery capacity in mAh"
+                      className="w-20 h-7 rounded-md bg-[#F2F6F3] dark:bg-[#17201B] border border-[#22C55E] px-2 text-right text-xs font-mono tabular-nums text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCapacity}
+                      className="h-7 px-2 rounded-md bg-[#22C55E] text-[#051B0C] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingCapacity(true)}
+                    className="inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED] hover:text-[#16A34A] dark:hover:text-[#4ADE80] cursor-pointer"
+                  >
+                    <span>{effectiveCapacityMah} mAh</span>
+                    <span className="font-sans text-[11px] font-medium text-[#16A34A] dark:text-[#4ADE80]">
+                      Edit
+                    </span>
+                  </button>
+                )}
+              </div>
               <div className="flex items-center justify-between border-b border-[#E7EDE8] dark:border-[#1A221D] pb-2">
-                <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">Est. capacity</span>
+                <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">Shareable charge</span>
                 <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
                   ~{shareableMah} mAh
                 </span>
@@ -210,6 +298,14 @@ export function HomeView({
                   {estimatedMin} min
                 </span>
               </div>
+              {osRemainingLabel && (
+                <div className="flex items-center justify-between pt-2 border-t border-[#E7EDE8] dark:border-[#1A221D]">
+                  <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">OS est. remaining</span>
+                  <span className="font-mono text-xs font-medium tabular-nums text-[#4C5E52] dark:text-[#A9B9AE]">
+                    {osRemainingLabel}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -222,6 +318,122 @@ export function HomeView({
               <Wifi className="w-3.5 h-3.5 text-[#22C55E]" />
               {profile.supportsReverseWireless ? 'Wireless Share' : 'No reverse Qi'}
             </span>
+          </div>
+
+          {/* Native Android hardware battery telemetry (when plugin is active) */}
+          {hardwareInfo && (
+            <div className="rounded-2xl bg-[#F2F6F3] dark:bg-[#131A16] border border-[#DCE3DD] dark:border-[#1E2721] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-[#22C55E]" />
+                  Hardware battery info
+                </span>
+                <span className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93] truncate">
+                  {hardwareInfo.pluggedType}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                {hardwareInfo.temperatureC !== undefined && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Temp</span>
+                    <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                      {hardwareInfo.temperatureC.toFixed(1)}°C
+                    </span>
+                  </div>
+                )}
+                {hardwareInfo.voltageMv !== undefined && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Voltage</span>
+                    <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                      {hardwareInfo.voltageMv} mV
+                    </span>
+                  </div>
+                )}
+                {hardwareInfo.health && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Health</span>
+                    <span className="font-semibold text-[#16A34A] dark:text-[#4ADE80]">
+                      {hardwareInfo.health}
+                    </span>
+                  </div>
+                )}
+                {hardwareInfo.technology && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Type</span>
+                    <span className="font-mono text-[#0E1511] dark:text-[#ECF1ED]">
+                      {hardwareInfo.technology}
+                    </span>
+                  </div>
+                )}
+                {hardwareInfo.cycleCount !== undefined && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Cycles</span>
+                    <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                      {hardwareInfo.cycleCount}
+                    </span>
+                  </div>
+                )}
+                {hardwareInfo.chargeCounterMah !== undefined && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[#5A6B60] dark:text-[#8E9F93]">Charge left</span>
+                    <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                      {Math.round(hardwareInfo.chargeCounterMah)} mAh
+                    </span>
+                  </div>
+                )}
+              </div>
+              {hardwareInfo.designCapacityMah &&
+                hardwareInfo.designCapacityMah !== profile.batteryCapacityMah && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdatePrefs({
+                        batteryCapacityMah: clampNumber(
+                          hardwareInfo.designCapacityMah!,
+                          VALIDATION_LIMITS.batteryCapacityMin,
+                          VALIDATION_LIMITS.batteryCapacityMax,
+                        ),
+                      })
+                    }
+                    className="w-full min-h-[34px] rounded-lg bg-[#22C55E]/15 text-[#15803D] dark:text-[#4ADE80] text-[11px] font-semibold hover:bg-[#22C55E]/25 transition-colors cursor-pointer"
+                  >
+                    Use detected {hardwareInfo.designCapacityMah} mAh capacity
+                  </button>
+                )}
+            </div>
+          )}
+
+          {/* Spare gear / chargers offered instead of phone-to-phone sharing */}
+          <div className="space-y-2.5 pt-3 border-t border-[#E7EDE8] dark:border-[#1A221D]">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                <Plug className="w-3.5 h-3.5 text-[#22C55E]" />
+                Spare gear I can lend
+              </p>
+              <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93] leading-relaxed">
+                Have a power bank or charger instead of sharing phone battery? Select what you carry.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {GEAR_OPTIONS.map((gear) => {
+                const selected = offeredGear.includes(gear.id);
+                return (
+                  <button
+                    key={gear.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleGear(gear.id)}
+                    className={`min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer text-left truncate ${
+                      selected
+                        ? 'bg-[#22C55E] border-[#22C55E] text-[#051B0C] font-semibold'
+                        : 'bg-[#F4F7F5] dark:bg-[#141C17] border-[#DCE3DD] dark:border-[#222C25] text-[#4C5E52] dark:text-[#9AA99E] hover:border-[#22C55E]/50'
+                    }`}
+                  >
+                    {gear.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 

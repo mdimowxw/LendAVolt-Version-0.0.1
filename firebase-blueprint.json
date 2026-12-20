@@ -43,6 +43,14 @@
         "supportsUsbCPd": {
           "type": "boolean"
         },
+        "offeredGear": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "enum": ["power_bank", "usb_c", "micro_usb", "lightning", "wall_adapter", "qi_pad"]
+          }
+        },
         "availableForSharing": {
           "type": "boolean"
         },
@@ -58,6 +66,9 @@
         "preferredSpeed": {
           "type": "string",
           "enum": ["standard", "fast", "eco"]
+        },
+        "batteryCapacityMah": {
+          "type": "number"
         },
         "maxShareMah": {
           "type": "number"

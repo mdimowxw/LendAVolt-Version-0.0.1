@@ -31,3 +31,25 @@ npx cap open android
 - Email/Password login works right away inside the APK.
 - To allow the Nearby map's GPS button on Android 15, add `ACCESS_COARSE_LOCATION` and `ACCESS_FINE_LOCATION` permissions to `android/app/src/main/AndroidManifest.xml`.
 - For **Google Sign-In** inside an APK (since Google blocks web popups inside Android WebViews), use the native `@capacitor-firebase/authentication` plugin when you're ready.
+
+## 6. Enable real hardware battery info (native Android plugin)
+To read real Android hardware battery specs (temperature, voltage, health, technology, charge counter, cycle count on Android 14+, and design capacity in mAh):
+1. Copy `android-plugin/HardwareBatteryPlugin.java` into:
+   `android/app/src/main/java/com/lendavolt/app/HardwareBatteryPlugin.java`
+2. Open `android/app/src/main/java/com/lendavolt/app/MainActivity.java` and register the plugin inside `onCreate` **before** `super.onCreate(savedInstanceState)`:
+   ```java
+   package com.lendavolt.app;
+
+   import android.os.Bundle;
+   import com.getcapacitor.BridgeActivity;
+
+   public class MainActivity extends BridgeActivity {
+       @Override
+       public void onCreate(Bundle savedInstanceState) {
+           registerPlugin(HardwareBatteryPlugin.class);
+           super.onCreate(savedInstanceState);
+       }
+   }
+   ```
+3. Rebuild the APK in Android Studio (**Build → Build Bundle(s) / APK(s) → Build APK(s)**). LendAVolt automatically detects the plugin on launch and displays the live hardware card under **Your battery**.
+

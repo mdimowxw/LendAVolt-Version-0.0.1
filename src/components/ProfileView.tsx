@@ -9,13 +9,16 @@ import {
   Sun,
 } from 'lucide-react';
 import { AvatarImage } from './AvatarImage';
-import { getTrustLabel } from '../lib/deviceBattery';
+import { estimateBatteryCapacityMah, getTrustLabel } from '../lib/deviceBattery';
+import { GEAR_OPTIONS, sanitizeGearList } from '../lib/gear';
 import {
+  clampNumber,
   sanitizeText,
   sanitizeUsername,
   VALIDATION_LIMITS,
 } from '../lib/validation';
 import type {
+  GearOption,
   MemberProfile,
   PlatformType,
   PrivateAccountSettings,
@@ -48,11 +51,17 @@ export function ProfileView({
   const [photoUrl, setPhotoUrl] = useState(profile.photoUrl || '');
   const [bio, setBio] = useState(profile.bio || '');
   const [deviceModel, setDeviceModel] = useState(profile.deviceModel || '');
+  const [batteryCapacityMah, setBatteryCapacityMah] = useState(
+    String(profile.batteryCapacityMah || estimateBatteryCapacityMah(profile.deviceModel)),
+  );
   const [osPlatform, setOsPlatform] = useState<PlatformType>(profile.osPlatform);
   const [supportsReverseWireless, setSupportsReverseWireless] = useState(
     profile.supportsReverseWireless,
   );
   const [supportsUsbCPd, setSupportsUsbCPd] = useState(profile.supportsUsbCPd);
+  const [offeredGear, setOfferedGear] = useState<GearOption[]>(
+    sanitizeGearList(profile.offeredGear),
+  );
   const [showDeviceInfo, setShowDeviceInfo] = useState(profile.showDeviceInfo);
   const [showBatteryPct, setShowBatteryPct] = useState(profile.showBatteryPct);
   const [locationEnabled, setLocationEnabled] = useState(
@@ -74,15 +83,25 @@ export function ProfileView({
     setErrorMsg('');
     setSavedNotice('');
     try {
+      const parsedCap = Number(batteryCapacityMah);
+      const validCap = clampNumber(
+        Number.isFinite(parsedCap) && parsedCap > 0
+          ? parsedCap
+          : estimateBatteryCapacityMah(deviceModel),
+        VALIDATION_LIMITS.batteryCapacityMin,
+        VALIDATION_LIMITS.batteryCapacityMax,
+      );
       await onSaveProfile({
         displayName: sanitizeText(displayName, VALIDATION_LIMITS.displayNameMax) || profile.displayName,
         username: sanitizeUsername(username),
         photoUrl: sanitizeText(photoUrl, VALIDATION_LIMITS.photoUrlMax),
         bio: sanitizeText(bio, VALIDATION_LIMITS.bioMax),
         deviceModel: sanitizeText(deviceModel, VALIDATION_LIMITS.deviceModelMax),
+        batteryCapacityMah: validCap,
         osPlatform,
         supportsReverseWireless,
         supportsUsbCPd,
+        offeredGear,
         showDeviceInfo,
         showBatteryPct,
       });
@@ -213,7 +232,7 @@ export function ProfileView({
                 maxLength={VALIDATION_LIMITS.deviceModelMax}
                 value={deviceModel}
                 onChange={(e) => setDeviceModel(e.target.value)}
-                placeholder="e.g. Pixel 9 Pro"
+                placeholder="e.g. Samsung Galaxy A05s"
                 className="w-full min-h-[44px] rounded-xl bg-[#F6F8F6] dark:bg-[#131915] border border-[#D4DDD6] dark:border-[#242F27] px-3.5 text-sm text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none focus:border-[#22C55E]"
               />
             </label>
@@ -228,6 +247,66 @@ export function ProfileView({
                 <option value="ios">iPhone (iOS)</option>
               </select>
             </label>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#54665A] dark:text-[#92A397]">
+              <label htmlFor="profile-battery-cap">Total battery capacity (mAh)</label>
+              <button
+                type="button"
+                onClick={() =>
+                  setBatteryCapacityMah(String(estimateBatteryCapacityMah(deviceModel)))
+                }
+                className="text-[11px] font-medium text-[#16A34A] dark:text-[#4ADE80] hover:underline cursor-pointer"
+              >
+                Match device model
+              </button>
+            </div>
+            <input
+              id="profile-battery-cap"
+              type="number"
+              min={VALIDATION_LIMITS.batteryCapacityMin}
+              max={VALIDATION_LIMITS.batteryCapacityMax}
+              value={batteryCapacityMah}
+              onChange={(e) => setBatteryCapacityMah(e.target.value)}
+              placeholder="e.g. 5000"
+              className="w-full min-h-[44px] rounded-xl bg-[#F6F8F6] dark:bg-[#131915] border border-[#D4DDD6] dark:border-[#242F27] px-3.5 text-sm font-mono tabular-nums text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none focus:border-[#22C55E]"
+            />
+            <p className="text-[11px] text-[#64756A] dark:text-[#7E9084] leading-relaxed">
+              Android webviews share live percentage and charging state automatically, but cannot read your battery&apos;s hardware mAh spec directly. Set it once here for accurate shareable mAh estimates.
+            </p>
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-[#E7EDE8] dark:border-[#1A221D]">
+            <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
+              Spare gear &amp; chargers I can lend
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {GEAR_OPTIONS.map((gear) => {
+                const selected = offeredGear.includes(gear.id);
+                return (
+                  <button
+                    key={gear.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() =>
+                      setOfferedGear((prev) =>
+                        prev.includes(gear.id)
+                          ? prev.filter((g) => g !== gear.id)
+                          : [...prev, gear.id],
+                      )
+                    }
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer text-left truncate ${
+                      selected
+                        ? 'bg-[#22C55E] border-[#22C55E] text-[#051B0C] font-semibold'
+                        : 'bg-[#F6F8F6] dark:bg-[#131915] border-[#D4DDD6] dark:border-[#242F27] text-[#4C5E52] dark:text-[#9AA99E]'
+                    }`}
+                  >
+                    {gear.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-2.5 pt-2 border-t border-[#E7EDE8] dark:border-[#1A221D]">

@@ -36,7 +36,13 @@ import {
   detectDeviceDefaults,
   jitterCoordinate,
   readDeviceBattery,
+  subscribeDeviceBattery,
 } from './lib/deviceBattery';
+import {
+  getNativeHardwareBattery,
+  subscribeNativeHardwareBattery,
+  type HardwareBatteryInfo,
+} from './lib/nativeBattery';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   clampNumber,
@@ -89,12 +95,16 @@ export default function App() {
 
   const [batterySupported, setBatterySupported] = useState(false);
   const [isChargingDevice, setIsChargingDevice] = useState(false);
+  const [dischargingMinutes, setDischargingMinutes] = useState<number | null>(null);
+  const [hardwareInfo, setHardwareInfo] = useState<HardwareBatteryInfo | null>(null);
 
   const [isDark, setIsDark] = useState(true);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [toast, setToast] = useState('');
 
   const tosAcceptedRef = useRef(true);
+  const lastSyncedBatteryRef = useRef<number | null>(null);
+  const batterySyncTimerRef = useRef<number | null>(null);
   const mapsApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
   // Sync Tailwind v4 class-based dark theme on <html>
@@ -168,10 +178,20 @@ export default function App() {
           setTokenReadyForUid(user.uid);
         }
 
-        const battery = await readDeviceBattery();
+        const [battery, nativeHw] = await Promise.all([
+          readDeviceBattery(),
+          getNativeHardwareBattery(),
+        ]);
         if (active) {
-          setBatterySupported(battery.supported);
-          setIsChargingDevice(battery.isCharging);
+          if (nativeHw) {
+            setHardwareInfo(nativeHw);
+            setBatterySupported(true);
+            setIsChargingDevice(nativeHw.isCharging);
+          } else {
+            setBatterySupported(battery.supported);
+            setIsChargingDevice(battery.isCharging);
+            setDischargingMinutes(battery.dischargingMinutes);
+          }
         }
 
         const userRef = doc(db, 'users', user.uid);
@@ -194,21 +214,37 @@ export default function App() {
           const initialUsername = sanitizeUsername(
             (user.email?.split('@')[0] || rawName).replace(/\s+/g, '.'),
           );
+          const hardwareModel =
+            nativeHw && (nativeHw.manufacturer || nativeHw.model)
+              ? `${nativeHw.manufacturer || ''} ${nativeHw.model || ''}`.trim()
+              : device.deviceModel;
+          const initialBatteryPct =
+            nativeHw && nativeHw.levelPct >= 0 ? nativeHw.levelPct : battery.levelPct;
+          const initialCapacityMah =
+            nativeHw?.designCapacityMah && nativeHw.designCapacityMah >= VALIDATION_LIMITS.batteryCapacityMin
+              ? nativeHw.designCapacityMah
+              : device.batteryCapacityMah;
           const newProfile: Record<string, unknown> = {
             uid: user.uid,
             displayName: sanitizeText(rawName, VALIDATION_LIMITS.displayNameMax),
             username: initialUsername,
             photoUrl: sanitizeText(user.photoURL || '', VALIDATION_LIMITS.photoUrlMax),
             bio: 'Happy to share spare charge in safe public places.',
-            deviceModel: device.deviceModel,
+            deviceModel: sanitizeText(hardwareModel, VALIDATION_LIMITS.deviceModelMax),
             osPlatform: device.osPlatform,
             supportsReverseWireless: device.supportsReverseWireless,
             supportsUsbCPd: device.supportsUsbCPd,
+            offeredGear: [],
             availableForSharing: true,
-            currentBatteryPct: clampNumber(battery.levelPct, 5, 100),
+            currentBatteryPct: clampNumber(initialBatteryPct, 5, 100),
             shareUntilPct: 50,
             minPreservePct: 40,
             preferredSpeed: 'standard',
+            batteryCapacityMah: clampNumber(
+              initialCapacityMah,
+              VALIDATION_LIMITS.batteryCapacityMin,
+              VALIDATION_LIMITS.batteryCapacityMax,
+            ),
             approxLat: jitterCoordinate(DEFAULT_CENTER.lat, 0.0004),
             approxLng: jitterCoordinate(DEFAULT_CENTER.lng, 0.0004),
             approxAreaLabel: 'City center (approx.)',
@@ -251,6 +287,7 @@ export default function App() {
         ]);
         if (active && freshUser.exists()) {
           const data = freshUser.data() as MemberProfile;
+          lastSyncedBatteryRef.current = data.currentBatteryPct;
           setProfile(data);
           if (data.approxLat !== undefined && data.approxLng !== undefined) {
             setCenter({ lat: data.approxLat, lng: data.approxLng });
@@ -277,6 +314,65 @@ export default function App() {
       active = false;
     };
   }, [authReady, uid, isVerified, verificationTick, user]);
+
+  // Live device battery listener (prefers native Android HardwareBattery plugin, falls back to WebView Battery API)
+  useEffect(() => {
+    if (!uid || !tokenReadyForUid || tokenReadyForUid !== uid) return;
+
+    const syncPct = (nextPct: number) => {
+      const clampedPct = clampNumber(nextPct, 0, 100);
+      setProfile((prev) =>
+        prev && prev.currentBatteryPct !== clampedPct
+          ? { ...prev, currentBatteryPct: clampedPct }
+          : prev,
+      );
+
+      if (
+        lastSyncedBatteryRef.current === null ||
+        Math.abs(clampedPct - lastSyncedBatteryRef.current) < 1
+      ) {
+        return;
+      }
+
+      if (batterySyncTimerRef.current !== null) {
+        window.clearTimeout(batterySyncTimerRef.current);
+      }
+      batterySyncTimerRef.current = window.setTimeout(() => {
+        lastSyncedBatteryRef.current = clampedPct;
+        void updateDoc(doc(db, 'users', uid), {
+          currentBatteryPct: clampedPct,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {
+          // Silently ignore transient offline sync failures
+        });
+      }, 2500);
+    };
+
+    const unsubNative = subscribeNativeHardwareBattery((info) => {
+      setHardwareInfo(info);
+      setBatterySupported(true);
+      setIsChargingDevice(info.isCharging);
+      if (info.levelPct >= 0) {
+        syncPct(info.levelPct);
+      }
+    });
+
+    const unsubBattery = subscribeDeviceBattery((reading) => {
+      if (!reading.supported) return;
+      setBatterySupported(true);
+      setIsChargingDevice(reading.isCharging);
+      setDischargingMinutes(reading.dischargingMinutes);
+      syncPct(reading.levelPct);
+    });
+
+    return () => {
+      unsubNative();
+      unsubBattery();
+      if (batterySyncTimerRef.current !== null) {
+        window.clearTimeout(batterySyncTimerRef.current);
+      }
+    };
+  }, [uid, tokenReadyForUid]);
 
   // Scoped Firestore listeners (all bounded with limit and gated on refreshed verified token)
   useEffect(() => {
@@ -781,8 +877,8 @@ export default function App() {
 
         {/* Main workspace */}
         <div className="flex-1 flex flex-col min-w-0">
-          {/* Compact mobile top bar (52px) */}
-          <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 flex items-center justify-between bg-[#F4F6F4]/90 dark:bg-[#070A08]/90 backdrop-blur-md border-b border-[#DCE3DD] dark:border-[#19211C]">
+          {/* Compact mobile top bar with Android 15/17 safe-area inset */}
+          <header className="lg:hidden sticky top-0 z-30 pt-safe pb-3 px-4 min-h-[56px] flex items-center justify-between bg-[#F4F6F4] dark:bg-[#070A08] border-b border-[#DCE3DD] dark:border-[#19211C]">
             <div className="flex items-center gap-2 shrink-0">
               <BatteryCharging className="w-5 h-5 text-[#22C55E]" />
               <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
@@ -794,7 +890,7 @@ export default function App() {
             </span>
           </header>
 
-          <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 pt-5 lg:pt-8 pb-24 lg:pb-10">
+          <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 pt-5 lg:pt-8 pb-28 lg:pb-10">
             {profileError ? (
               <div className="py-16 max-w-md mx-auto text-center space-y-4">
                 <p className="text-sm font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
@@ -829,6 +925,8 @@ export default function App() {
                 profile={profile}
                 batterySupported={batterySupported}
                 isChargingDevice={isChargingDevice}
+                dischargingMinutes={dischargingMinutes}
+                hardwareInfo={hardwareInfo}
                 activeSession={activeSession}
                 pendingIncomingCount={pendingIncomingCount}
                 nearbyAvailableCount={
@@ -884,10 +982,10 @@ export default function App() {
         </div>
       </div>
 
-      {/* Fixed Android Material 3 bottom tab bar (64px) */}
+      {/* Fixed Android Material 3 bottom tab bar with gesture-bar inset */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 dark:bg-[#0B0F0D]/95 backdrop-blur-md border-t border-[#DCE3DD] dark:border-[#1A231D] grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-auto min-h-[64px] pt-2 pb-safe bg-white dark:bg-[#0B0F0D] border-t border-[#DCE3DD] dark:border-[#1A231D] grid grid-cols-5 items-center"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -922,7 +1020,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#0E1511] dark:bg-[#ECF1ED] text-white dark:text-[#070A08] text-xs font-medium shadow-lg whitespace-nowrap"
+          className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#0E1511] dark:bg-[#ECF1ED] text-white dark:text-[#070A08] text-xs font-medium shadow-lg whitespace-nowrap"
         >
           {toast}
         </div>

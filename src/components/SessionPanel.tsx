@@ -393,7 +393,7 @@ export function SessionPanel({
 
             <form
               onSubmit={handleSendMessage}
-              className="p-3.5 border-t border-[#E3EAE4] dark:border-[#1A221D] flex items-center gap-2"
+              className="p-3.5 pb-safe border-t border-[#E3EAE4] dark:border-[#1A221D] flex items-center gap-2"
             >
               <input
                 type="text"

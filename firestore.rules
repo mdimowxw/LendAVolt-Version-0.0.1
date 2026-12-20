@@ -55,9 +55,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'uid', 'displayName', 'username', 'photoUrl', 'bio', 'deviceModel',
-        'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd',
+        'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd', 'offeredGear',
         'availableForSharing', 'currentBatteryPct', 'shareUntilPct',
-        'minPreservePct', 'preferredSpeed', 'maxShareMah',
+        'minPreservePct', 'preferredSpeed', 'batteryCapacityMah', 'maxShareMah',
         'approxLat', 'approxLng', 'approxAreaLabel',
         'trustScore', 'reviewCount', 'completedSessions', 'cancelledSessions',
         'reportedIssues', 'isEmailVerified', 'showDeviceInfo', 'showBatteryPct',
@@ -73,11 +73,17 @@ service cloud.firestore {
       data.osPlatform in ['android', 'ios'] &&
       data.supportsReverseWireless is bool &&
       data.supportsUsbCPd is bool &&
+      (!('offeredGear' in data) || (
+        data.offeredGear is list &&
+        data.offeredGear.size() <= 6 &&
+        data.offeredGear.hasOnly(['power_bank', 'usb_c', 'micro_usb', 'lightning', 'wall_adapter', 'qi_pad'])
+      )) &&
       data.availableForSharing is bool &&
       isNumberInRange(data.currentBatteryPct, 0, 100) &&
       isNumberInRange(data.shareUntilPct, 5, 95) &&
       isNumberInRange(data.minPreservePct, 5, 95) &&
       data.preferredSpeed in ['standard', 'fast', 'eco'] &&
+      (!('batteryCapacityMah' in data) || isNumberInRange(data.batteryCapacityMah, 1000, 20000)) &&
       (!('maxShareMah' in data) || isNumberInRange(data.maxShareMah, 0, 10000)) &&
       (!('approxLat' in data) || isNumberInRange(data.approxLat, -90, 90)) &&
       (!('approxLng' in data) || isNumberInRange(data.approxLng, -180, 180)) &&
@@ -242,9 +248,9 @@ service cloud.firestore {
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'username', 'photoUrl', 'bio', 'deviceModel',
-            'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd',
+            'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd', 'offeredGear',
             'availableForSharing', 'currentBatteryPct', 'shareUntilPct',
-            'minPreservePct', 'preferredSpeed', 'maxShareMah',
+            'minPreservePct', 'preferredSpeed', 'batteryCapacityMah', 'maxShareMah',
             'approxLat', 'approxLng', 'approxAreaLabel',
             'isEmailVerified', 'showDeviceInfo', 'showBatteryPct', 'updatedAt'
           ]) ||

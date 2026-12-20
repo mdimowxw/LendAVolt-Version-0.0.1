@@ -12,6 +12,8 @@ export const VALIDATION_LIMITS = {
   areaLabelMax: 80,
   emailMax: 180,
   photoUrlMax: 500,
+  batteryCapacityMin: 1000,
+  batteryCapacityMax: 20000,
 } as const;
 
 export const USERNAME_PATTERN = /^[a-zA-Z0-9_.]+$/;

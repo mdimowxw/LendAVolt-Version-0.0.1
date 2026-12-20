@@ -5,15 +5,17 @@ import {
   CheckCircle2,
   List,
   MapPin,
+  Plug,
   Star,
   Wifi,
 } from 'lucide-react';
 import { AvatarImage } from './AvatarImage';
 import { NearbyMap } from './NearbyMap';
+import { getGearShortLabel, sanitizeGearList } from '../lib/gear';
 import type { MemberProfile } from '../types/models';
 
 type SortMode = 'closest' | 'trust' | 'battery';
-type MethodFilter = 'all' | 'wireless' | 'wired';
+type MethodFilter = 'all' | 'gear' | 'wireless' | 'wired';
 
 interface NearbyViewProps {
   members: MemberProfile[];
@@ -47,7 +49,9 @@ export function NearbyView({
     if (availableOnly) {
       items = items.filter((m) => m.availableForSharing);
     }
-    if (methodFilter === 'wireless') {
+    if (methodFilter === 'gear') {
+      items = items.filter((m) => sanitizeGearList(m.offeredGear).length > 0);
+    } else if (methodFilter === 'wireless') {
       items = items.filter((m) => m.supportsReverseWireless);
     } else if (methodFilter === 'wired') {
       items = items.filter((m) => m.supportsUsbCPd);
@@ -128,7 +132,7 @@ export function NearbyView({
         </button>
 
         <div className="flex items-center gap-1 p-1 rounded-xl bg-[#E8EEE9] dark:bg-[#141B17]">
-          {(['all', 'wireless', 'wired'] as MethodFilter[]).map((m) => (
+          {(['all', 'gear', 'wireless', 'wired'] as MethodFilter[]).map((m) => (
             <button
               key={m}
               type="button"
@@ -139,7 +143,7 @@ export function NearbyView({
                   : 'text-[#5A6B60] dark:text-[#8E9F93]'
               }`}
             >
-              {m === 'all' ? 'All options' : m === 'wireless' ? 'Wireless' : 'USB-C'}
+              {m === 'all' ? 'All options' : m === 'gear' ? 'Gear / Bank' : m === 'wireless' ? 'Wireless' : 'USB-C'}
             </button>
           ))}
         </div>
@@ -238,7 +242,7 @@ export function NearbyView({
                       )}
                     </div>
 
-                    <div className="text-[11px] text-[#64756A] dark:text-[#7E9084] flex items-center gap-3">
+                    <div className="text-[11px] text-[#64756A] dark:text-[#7E9084] flex flex-wrap items-center gap-x-3 gap-y-1">
                       {member.supportsReverseWireless && (
                         <span className="inline-flex items-center gap-1">
                           <Wifi className="w-3 h-3 text-[#22C55E]" />
@@ -249,6 +253,15 @@ export function NearbyView({
                         <span className="inline-flex items-center gap-1">
                           <Cable className="w-3 h-3 text-[#22C55E]" />
                           USB-C PD
+                        </span>
+                      )}
+                      {sanitizeGearList(member.offeredGear).length > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[#15803D] dark:text-[#4ADE80]">
+                          <Plug className="w-3 h-3" />
+                          {sanitizeGearList(member.offeredGear)
+                            .slice(0, 2)
+                            .map(getGearShortLabel)
+                            .join(', ')}
                         </span>
                       )}
                       {member.isSampleHost && <span>Sample host</span>}

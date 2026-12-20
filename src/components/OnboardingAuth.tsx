@@ -156,7 +156,7 @@ export function OnboardingAuth({
   // Email verification gate for unverified password accounts
   if (currentUser && !currentUser.emailVerified) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F4] dark:bg-[#070A08] p-6">
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F4] dark:bg-[#070A08] p-6 pt-safe pb-safe">
         <div className="w-full max-w-md rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-7 space-y-6">
           <div className="w-12 h-12 rounded-2xl bg-[#22C55E]/15 text-[#22C55E] flex items-center justify-center">
             <MailCheck className="w-6 h-6" />
@@ -230,7 +230,7 @@ export function OnboardingAuth({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-[#070A08] via-[#070A08]/60 to-[#070A08]/25" />
 
-        <div className="relative z-10 p-6 lg:p-12 max-w-2xl space-y-5">
+        <div className="relative z-10 p-6 pt-[max(1.5rem,env(safe-area-inset-top))] lg:p-12 max-w-2xl space-y-5">
           <div className="inline-flex items-center gap-2 text-white">
             <BatteryCharging className="w-6 h-6 text-[#22C55E]" />
             <span className="font-display text-xl font-bold tracking-tight">LendAVolt</span>
@@ -259,7 +259,7 @@ export function OnboardingAuth({
       </div>
 
       {/* Auth panel */}
-      <div className="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 lg:p-14">
+      <div className="lg:col-span-5 flex items-center justify-center p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-10 lg:p-14">
         <div className="w-full max-w-sm space-y-6">
           <div className="space-y-1.5">
             <h2 className="text-2xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">

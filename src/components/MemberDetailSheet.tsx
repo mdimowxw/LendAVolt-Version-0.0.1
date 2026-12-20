@@ -3,6 +3,7 @@ import {
   BatteryCharging,
   Cable,
   CheckCircle2,
+  Plug,
   ShieldCheck,
   Smartphone,
   Star,
@@ -12,6 +13,7 @@ import {
 import type { MemberProfile, ShareMethod, TrustFeedback } from '../types/models';
 import { AvatarImage } from './AvatarImage';
 import { getTrustLabel } from '../lib/deviceBattery';
+import { getGearLabel, sanitizeGearList } from '../lib/gear';
 import { SAMPLE_HOST_REVIEWS } from '../data/communityHosts';
 import { VALIDATION_LIMITS } from '../lib/validation';
 
@@ -117,7 +119,7 @@ export function MemberDetailSheet({
           </button>
         </div>
 
-        <div className="p-5 space-y-6 flex-1">
+        <div className="p-5 pb-safe space-y-6 flex-1">
           {/* Trust & reputation summary */}
           <div className="grid grid-cols-3 gap-3">
             <div className="rounded-2xl bg-[#F2F6F3] dark:bg-[#141B17] p-3.5">
@@ -175,6 +177,17 @@ export function MemberDetailSheet({
               {member.osPlatform === 'ios' &&
                 'Note: iPhones cannot generally act as reverse wireless power banks via software.'}
             </p>
+            {sanitizeGearList(member.offeredGear).length > 0 && (
+              <div className="pt-2.5 border-t border-[#E3EAE4] dark:border-[#1A221D] space-y-1">
+                <p className="text-[11px] font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                  <Plug className="w-3.5 h-3.5 text-[#22C55E]" />
+                  Spare gear available
+                </p>
+                <p className="text-xs text-[#15803D] dark:text-[#4ADE80]">
+                  {sanitizeGearList(member.offeredGear).map(getGearLabel).join(' · ')}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Send Request Form */}
