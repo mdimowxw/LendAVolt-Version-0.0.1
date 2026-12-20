@@ -1,0 +1,461 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public community profile for a registered LendAVolt user. Excludes PII such as email, phone, and exact home address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\.]+$"
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "deviceModel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "osPlatform": {
+          "type": "string",
+          "enum": ["android", "ios"]
+        },
+        "supportsReverseWireless": {
+          "type": "boolean"
+        },
+        "supportsUsbCPd": {
+          "type": "boolean"
+        },
+        "availableForSharing": {
+          "type": "boolean"
+        },
+        "currentBatteryPct": {
+          "type": "number"
+        },
+        "shareUntilPct": {
+          "type": "number"
+        },
+        "minPreservePct": {
+          "type": "number"
+        },
+        "preferredSpeed": {
+          "type": "string",
+          "enum": ["standard", "fast", "eco"]
+        },
+        "maxShareMah": {
+          "type": "number"
+        },
+        "approxLat": {
+          "type": "number"
+        },
+        "approxLng": {
+          "type": "number"
+        },
+        "approxAreaLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "trustScore": {
+          "type": "number"
+        },
+        "reviewCount": {
+          "type": "number"
+        },
+        "completedSessions": {
+          "type": "number"
+        },
+        "cancelledSessions": {
+          "type": "number"
+        },
+        "reportedIssues": {
+          "type": "number"
+        },
+        "isEmailVerified": {
+          "type": "boolean"
+        },
+        "showDeviceInfo": {
+          "type": "boolean"
+        },
+        "showBatteryPct": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "username",
+        "osPlatform",
+        "availableForSharing",
+        "currentBatteryPct",
+        "shareUntilPct",
+        "minPreservePct",
+        "preferredSpeed",
+        "supportsReverseWireless",
+        "supportsUsbCPd",
+        "trustScore",
+        "reviewCount",
+        "completedSessions",
+        "cancelledSessions",
+        "reportedIssues",
+        "isEmailVerified",
+        "showDeviceInfo",
+        "showBatteryPct",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Owner-only private PII and privacy preference settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "tosAccepted": {
+          "type": "boolean"
+        },
+        "locationSharingEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "tosAccepted", "locationSharingEnabled", "createdAt", "updatedAt"]
+    },
+    "ChargingRequest": {
+      "title": "ChargingRequest",
+      "description": "A peer-to-peer battery-sharing request sent from one user to another.",
+      "type": "object",
+      "properties": {
+        "requesterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "requesterPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "requesterDevice": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "requesterBatteryPct": {
+          "type": "number"
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "providerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "providerPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "providerDevice": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "providerBatteryPct": {
+          "type": "number"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["wireless", "wired"]
+        },
+        "requestedMinutes": {
+          "type": "number"
+        },
+        "targetPct": {
+          "type": "number"
+        },
+        "meetupNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "cancelled", "in_session", "completed"]
+        },
+        "isSampleHost": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requesterId",
+        "requesterName",
+        "requesterDevice",
+        "requesterBatteryPct",
+        "providerId",
+        "providerName",
+        "providerDevice",
+        "providerBatteryPct",
+        "method",
+        "requestedMinutes",
+        "targetPct",
+        "meetupNote",
+        "status",
+        "isSampleHost",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChargingSession": {
+      "title": "ChargingSession",
+      "description": "Active or historical battery-sharing session between a requester and a provider.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "providerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "method": {
+          "type": "string",
+          "enum": ["wireless", "wired"]
+        },
+        "targetSpeed": {
+          "type": "string",
+          "enum": ["standard", "fast", "eco"]
+        },
+        "startProviderPct": {
+          "type": "number"
+        },
+        "currentProviderPct": {
+          "type": "number"
+        },
+        "minPreservePct": {
+          "type": "number"
+        },
+        "startRequesterPct": {
+          "type": "number"
+        },
+        "currentRequesterPct": {
+          "type": "number"
+        },
+        "meetupSpot": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed", "stopped_threshold", "reported"]
+        },
+        "issueReport": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "isSampleHost": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "requesterId",
+        "requesterName",
+        "providerId",
+        "providerName",
+        "method",
+        "targetSpeed",
+        "startProviderPct",
+        "currentProviderPct",
+        "minPreservePct",
+        "startRequesterPct",
+        "currentRequesterPct",
+        "meetupSpot",
+        "status",
+        "isSampleHost",
+        "startedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SessionMessage": {
+      "title": "SessionMessage",
+      "description": "In-app chat message scoped to participants of a charging session.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sessionId", "senderId", "senderName", "text", "createdAt"]
+    },
+    "UserReview": {
+      "title": "UserReview",
+      "description": "Post-session feedback and rating submitted by a session participant.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "revieweeId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rating": {
+          "type": "number"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sessionId", "reviewerId", "reviewerName", "revieweeId", "rating", "comment", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public non-PII profile docs for registered LendAVolt members."
+    },
+    "/users_private/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII and privacy settings isolated from public profiles."
+    },
+    "/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ChargingRequest" },
+      "description": "Charging requests visible only to requesterId and providerId."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChargingSession" },
+      "description": "Active and completed charging sessions visible only to requesterId and providerId."
+    },
+    "/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SessionMessage" },
+      "description": "In-app chat messages inside a charging session gated by parent session participants."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/UserReview" },
+      "description": "Post-session ratings and reviews referencing a completed charging session."
+    }
+  }
+}

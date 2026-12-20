@@ -1,0 +1,968 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  BatteryCharging,
+  Bell,
+  Clock,
+  Home,
+  MapPin,
+  User as UserIcon,
+} from 'lucide-react';
+import { ActivityView } from './components/ActivityView';
+import { HomeView } from './components/HomeView';
+import { MemberDetailSheet } from './components/MemberDetailSheet';
+import { NearbyView } from './components/NearbyView';
+import { OnboardingAuth } from './components/OnboardingAuth';
+import { ProfileView } from './components/ProfileView';
+import { RequestsView } from './components/RequestsView';
+import { SessionPanel } from './components/SessionPanel';
+import { buildSampleHosts } from './data/communityHosts';
+import {
+  computeDistanceMiles,
+  detectDeviceDefaults,
+  jitterCoordinate,
+  readDeviceBattery,
+} from './lib/deviceBattery';
+import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  clampNumber,
+  sanitizeText,
+  sanitizeUsername,
+  VALIDATION_LIMITS,
+} from './lib/validation';
+import type {
+  AppSection,
+  MemberProfile,
+  PowerRequest,
+  PowerSession,
+  PrivateAccountSettings,
+  ShareMethod,
+  TrustFeedback,
+} from './types/models';
+
+const DEFAULT_CENTER = { lat: 51.5074, lng: -0.1278 };
+
+const NAV_ITEMS: { id: AppSection; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'nearby', label: 'Nearby', icon: MapPin },
+  { id: 'requests', label: 'Requests', icon: Bell },
+  { id: 'activity', label: 'Activity', icon: Clock },
+  { id: 'profile', label: 'Profile', icon: UserIcon },
+];
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [verificationTick, setVerificationTick] = useState(0);
+  const [profile, setProfile] = useState<MemberProfile | null>(null);
+  const [privateSettings, setPrivateSettings] = useState<PrivateAccountSettings | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  const [registeredMembers, setRegisteredMembers] = useState<MemberProfile[]>([]);
+  const [requestsOut, setRequestsOut] = useState<PowerRequest[]>([]);
+  const [requestsIn, setRequestsIn] = useState<PowerRequest[]>([]);
+  const [sessionsOut, setSessionsOut] = useState<PowerSession[]>([]);
+  const [sessionsIn, setSessionsIn] = useState<PowerSession[]>([]);
+  const [reviews, setReviews] = useState<TrustFeedback[]>([]);
+
+  const [section, setSection] = useState<AppSection>('home');
+  const [selectedMember, setSelectedMember] = useState<MemberProfile | null>(null);
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null);
+
+  const [center, setCenter] = useState<{ lat: number; lng: number }>(DEFAULT_CENTER);
+  const [locating, setLocating] = useState(false);
+  const [locationNotice, setLocationNotice] = useState('');
+
+  const [batterySupported, setBatterySupported] = useState(false);
+  const [isChargingDevice, setIsChargingDevice] = useState(false);
+
+  const [isDark, setIsDark] = useState(true);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [toast, setToast] = useState('');
+
+  const tosAcceptedRef = useRef(true);
+  const mapsApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
+
+  // Sync Tailwind v4 class-based dark theme on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [isDark]);
+
+  // Listen for Google Maps Platform quota/auth events (Case A Demo Key defense)
+  useEffect(() => {
+    const onQuotaExceeded = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  // Auto-dismiss brief toast notices
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(''), 3500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setUser(fbUser);
+      setAuthReady(true);
+      if (!fbUser) {
+        setProfile(null);
+        setPrivateSettings(null);
+        setRegisteredMembers([]);
+        setRequestsOut([]);
+        setRequestsIn([]);
+        setSessionsOut([]);
+        setSessionsIn([]);
+        setReviews([]);
+        setSelectedMember(null);
+        setOpenSessionId(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const uid = user?.uid ?? '';
+  const isVerified = Boolean(user?.emailVerified) || verificationTick > 0;
+  const [tokenReadyForUid, setTokenReadyForUid] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState('');
+
+  // Bootstrap or fetch owner profile + private settings once verified
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setTokenReadyForUid(null);
+      return;
+    }
+    let active = true;
+
+    const loadOrCreateProfile = async () => {
+      setProfileLoading(true);
+      setProfileError('');
+      try {
+        // Ensure Firestore receives a fresh JWT containing email_verified: true
+        const tokenResult = await user.getIdTokenResult(false);
+        if (!tokenResult.claims.email_verified) {
+          await user.getIdToken(true);
+        }
+        if (active) {
+          setTokenReadyForUid(user.uid);
+        }
+
+        const battery = await readDeviceBattery();
+        if (active) {
+          setBatterySupported(battery.supported);
+          setIsChargingDevice(battery.isCharging);
+        }
+
+        const userRef = doc(db, 'users', user.uid);
+        const privRef = doc(db, 'users_private', user.uid);
+
+        let userSnap;
+        let privSnap;
+        try {
+          [userSnap, privSnap] = await Promise.all([
+            getDoc(userRef),
+            getDoc(privRef),
+          ]);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        }
+
+        if (!userSnap.exists()) {
+          const device = detectDeviceDefaults();
+          const rawName = user.displayName || user.email?.split('@')[0] || 'LendAVolt User';
+          const initialUsername = sanitizeUsername(
+            (user.email?.split('@')[0] || rawName).replace(/\s+/g, '.'),
+          );
+          const newProfile: Record<string, unknown> = {
+            uid: user.uid,
+            displayName: sanitizeText(rawName, VALIDATION_LIMITS.displayNameMax),
+            username: initialUsername,
+            photoUrl: sanitizeText(user.photoURL || '', VALIDATION_LIMITS.photoUrlMax),
+            bio: 'Happy to share spare charge in safe public places.',
+            deviceModel: device.deviceModel,
+            osPlatform: device.osPlatform,
+            supportsReverseWireless: device.supportsReverseWireless,
+            supportsUsbCPd: device.supportsUsbCPd,
+            availableForSharing: true,
+            currentBatteryPct: clampNumber(battery.levelPct, 5, 100),
+            shareUntilPct: 50,
+            minPreservePct: 40,
+            preferredSpeed: 'standard',
+            approxLat: jitterCoordinate(DEFAULT_CENTER.lat, 0.0004),
+            approxLng: jitterCoordinate(DEFAULT_CENTER.lng, 0.0004),
+            approxAreaLabel: 'City center (approx.)',
+            trustScore: 0,
+            reviewCount: 0,
+            completedSessions: 0,
+            cancelledSessions: 0,
+            reportedIssues: 0,
+            isEmailVerified: Boolean(user.emailVerified),
+            showDeviceInfo: true,
+            showBatteryPct: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          try {
+            await setDoc(userRef, newProfile);
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+          }
+        }
+
+        if (!privSnap.exists()) {
+          try {
+            await setDoc(privRef, {
+              ownerId: user.uid,
+              email: sanitizeText(user.email || '', VALIDATION_LIMITS.emailMax),
+              tosAccepted: tosAcceptedRef.current,
+              locationSharingEnabled: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, `users_private/${user.uid}`);
+          }
+        }
+
+        const [freshUser, freshPriv] = await Promise.all([
+          getDoc(userRef),
+          getDoc(privRef),
+        ]);
+        if (active && freshUser.exists()) {
+          const data = freshUser.data() as MemberProfile;
+          setProfile(data);
+          if (data.approxLat !== undefined && data.approxLng !== undefined) {
+            setCenter({ lat: data.approxLat, lng: data.approxLng });
+          }
+        }
+        if (active && freshPriv.exists()) {
+          setPrivateSettings(freshPriv.data() as PrivateAccountSettings);
+        }
+      } catch (err) {
+        if (active) {
+          setProfileError(
+            err instanceof Error
+              ? err.message
+              : 'Could not load your profile. Please sign out and sign back in.',
+          );
+        }
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    };
+
+    void loadOrCreateProfile();
+    return () => {
+      active = false;
+    };
+  }, [authReady, uid, isVerified, verificationTick, user]);
+
+  // Scoped Firestore listeners (all bounded with limit and gated on refreshed verified token)
+  useEffect(() => {
+    if (!authReady || !uid || !user?.emailVerified || tokenReadyForUid !== uid) return;
+
+    const usersPath = 'users';
+    const unsubUsers = onSnapshot(
+      query(
+        collection(db, usersPath),
+        where('availableForSharing', '==', true),
+        limit(30),
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as MemberProfile)
+          .filter((m) => m.uid !== uid);
+        setRegisteredMembers(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, usersPath),
+    );
+
+    const reqPath = 'requests';
+    const unsubReqOut = onSnapshot(
+      query(collection(db, reqPath), where('requesterId', '==', uid), limit(30)),
+      (snap) => {
+        setRequestsOut(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PowerRequest, 'id'>) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, reqPath),
+    );
+    const unsubReqIn = onSnapshot(
+      query(collection(db, reqPath), where('providerId', '==', uid), limit(30)),
+      (snap) => {
+        setRequestsIn(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PowerRequest, 'id'>) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, reqPath),
+    );
+
+    const sessPath = 'sessions';
+    const unsubSessOut = onSnapshot(
+      query(collection(db, sessPath), where('requesterId', '==', uid), limit(30)),
+      (snap) => {
+        setSessionsOut(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PowerSession, 'id'>) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, sessPath),
+    );
+    const unsubSessIn = onSnapshot(
+      query(collection(db, sessPath), where('providerId', '==', uid), limit(30)),
+      (snap) => {
+        setSessionsIn(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PowerSession, 'id'>) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, sessPath),
+    );
+
+    const revPath = 'reviews';
+    const unsubReviews = onSnapshot(
+      query(collection(db, revPath), where('isPublic', '==', true), limit(50)),
+      (snap) => {
+        setReviews(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TrustFeedback, 'id'>) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, revPath),
+    );
+
+    return () => {
+      unsubUsers();
+      unsubReqOut();
+      unsubReqIn();
+      unsubSessOut();
+      unsubSessIn();
+      unsubReviews();
+    };
+  }, [authReady, uid, user?.emailVerified, tokenReadyForUid]);
+
+  // Combine registered members with clearly labeled sample hosts for day-one usability
+  const allNearbyMembers = useMemo(() => {
+    const samples = buildSampleHosts(center.lat, center.lng);
+    const combined = [...registeredMembers, ...samples];
+    return combined.map((member) => {
+      const memberReviews = reviews.filter((r) => r.revieweeId === member.uid);
+      const computedTrust =
+        memberReviews.length > 0 && !member.isSampleHost
+          ? memberReviews.reduce((acc, r) => acc + r.rating, 0) / memberReviews.length
+          : member.trustScore;
+      const dist = computeDistanceMiles(
+        center.lat,
+        center.lng,
+        member.approxLat,
+        member.approxLng,
+      );
+      return {
+        ...member,
+        trustScore: computedTrust,
+        reviewCount: member.isSampleHost
+          ? member.reviewCount
+          : Math.max(member.reviewCount, memberReviews.length),
+        distanceMiles: dist,
+        distanceLabel: dist < 0.2 ? 'Very close' : `${dist.toFixed(1)} mi`,
+      };
+    });
+  }, [registeredMembers, center.lat, center.lng, reviews]);
+
+  const allRequests = useMemo(() => {
+    const merged: Record<string, PowerRequest> = {};
+    for (const r of [...requestsOut, ...requestsIn]) {
+      merged[r.id] = r;
+    }
+    return Object.values(merged).reverse();
+  }, [requestsOut, requestsIn]);
+
+  const allSessions = useMemo(() => {
+    const merged: Record<string, PowerSession> = {};
+    for (const s of [...sessionsOut, ...sessionsIn]) {
+      merged[s.id] = s;
+    }
+    return Object.values(merged).reverse();
+  }, [sessionsOut, sessionsIn]);
+
+  const activeSession = useMemo(
+    () => allSessions.find((s) => s.status === 'active') || null,
+    [allSessions],
+  );
+
+  const openSession = useMemo(
+    () => allSessions.find((s) => s.id === openSessionId) || null,
+    [allSessions, openSessionId],
+  );
+
+  const pendingIncomingCount = useMemo(
+    () =>
+      requestsIn.filter((r) => r.status === 'pending').length,
+    [requestsIn],
+  );
+
+  const reviewedSessionIds = useMemo(
+    () => reviews.filter((r) => r.reviewerId === uid).map((r) => r.sessionId),
+    [reviews, uid],
+  );
+
+  // --- Handlers ---
+  const handleUpdateProfile = async (patch: Partial<MemberProfile>) => {
+    if (!user || !profile) return;
+    const merged: MemberProfile = { ...profile, ...patch };
+    setProfile(merged);
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  };
+
+  const handleUpdatePrivate = async (patch: Partial<PrivateAccountSettings>) => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, 'users_private', user.uid), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      setPrivateSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users_private/${user.uid}`);
+    }
+  };
+
+  const handleRequestLocation = () => {
+    if (!navigator.geolocation) {
+      setLocationNotice('Location services unavailable on this device.');
+      return;
+    }
+    setLocating(true);
+    setLocationNotice('');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const approxLat = jitterCoordinate(pos.coords.latitude, 0.0005);
+        const approxLng = jitterCoordinate(pos.coords.longitude, -0.0004);
+        setCenter({ lat: approxLat, lng: approxLng });
+        setLocationNotice('Centered near your approximate area (exact coordinates stay hidden).');
+        setLocating(false);
+        void handleUpdateProfile({
+          approxLat,
+          approxLng,
+          approxAreaLabel: 'Near you (approx.)',
+        });
+        void handleUpdatePrivate({ locationSharingEnabled: true });
+      },
+      () => {
+        setLocating(false);
+        setLocationNotice('Location permission declined. Showing default community area.');
+      },
+      { enableHighAccuracy: false, timeout: 8000 },
+    );
+  };
+
+  const handleSendRequest = async (payload: {
+    provider: MemberProfile;
+    method: ShareMethod;
+    requestedMinutes: number;
+    targetPct: number;
+    meetupNote: string;
+  }) => {
+    if (!user || !profile) return;
+    const reqPath = 'requests';
+    try {
+      await addDoc(collection(db, reqPath), {
+        requesterId: user.uid,
+        requesterName: sanitizeText(profile.displayName, VALIDATION_LIMITS.displayNameMax),
+        requesterPhoto: sanitizeText(profile.photoUrl || '', VALIDATION_LIMITS.photoUrlMax),
+        requesterDevice: sanitizeText(
+          profile.deviceModel || 'Android Phone',
+          VALIDATION_LIMITS.deviceModelMax,
+        ),
+        requesterBatteryPct: clampNumber(profile.currentBatteryPct, 0, 100),
+        providerId: payload.provider.uid,
+        providerName: sanitizeText(
+          payload.provider.displayName,
+          VALIDATION_LIMITS.displayNameMax,
+        ),
+        providerPhoto: sanitizeText(
+          payload.provider.photoUrl || '',
+          VALIDATION_LIMITS.photoUrlMax,
+        ),
+        providerDevice: sanitizeText(
+          payload.provider.deviceModel || 'Smartphone',
+          VALIDATION_LIMITS.deviceModelMax,
+        ),
+        providerBatteryPct: clampNumber(payload.provider.currentBatteryPct, 0, 100),
+        method: payload.method,
+        requestedMinutes: clampNumber(payload.requestedMinutes, 5, 120),
+        targetPct: clampNumber(payload.targetPct, 5, 100),
+        meetupNote: sanitizeText(payload.meetupNote, VALIDATION_LIMITS.meetupNoteMax),
+        status: 'pending',
+        isSampleHost: Boolean(payload.provider.isSampleHost),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setToast(`Request sent to ${payload.provider.displayName}.`);
+      setSection('requests');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, reqPath);
+    }
+  };
+
+  const handleUpdateRequestStatus = async (
+    req: PowerRequest,
+    status: PowerRequest['status'],
+  ) => {
+    const path = `requests/${req.id}`;
+    try {
+      await updateDoc(doc(db, path), {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+      if (status === 'cancelled' && profile) {
+        await updateDoc(doc(db, 'users', profile.uid), {
+          cancelledSessions: profile.cancelledSessions + 1,
+          updatedAt: serverTimestamp(),
+        });
+        setProfile((prev) =>
+          prev ? { ...prev, cancelledSessions: prev.cancelledSessions + 1 } : prev,
+        );
+      }
+      setToast(`Request ${status.replace('_', ' ')}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleStartSession = async (req: PowerRequest) => {
+    if (!user || !profile) return;
+    const sessPath = 'sessions';
+    try {
+      const created = await addDoc(collection(db, sessPath), {
+        requestId: req.id,
+        requesterId: req.requesterId,
+        requesterName: req.requesterName,
+        providerId: req.providerId,
+        providerName: req.providerName,
+        method: req.method,
+        targetSpeed: profile.preferredSpeed,
+        startProviderPct: req.providerBatteryPct,
+        currentProviderPct: req.providerBatteryPct,
+        minPreservePct: profile.minPreservePct,
+        startRequesterPct: req.requesterBatteryPct,
+        currentRequesterPct: req.requesterBatteryPct,
+        meetupSpot: sanitizeText(
+          req.meetupNote || 'Public meetup point',
+          VALIDATION_LIMITS.meetupSpotMax,
+        ),
+        status: 'active',
+        isSampleHost: req.isSampleHost,
+        startedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'requests', req.id), {
+        status: 'in_session',
+        updatedAt: serverTimestamp(),
+      });
+      setOpenSessionId(created.id);
+      setToast('Charging session started.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, sessPath);
+    }
+  };
+
+  const handleUpdateSessionProgress = async (
+    sess: PowerSession,
+    providerPct: number,
+    requesterPct: number,
+  ) => {
+    const path = `sessions/${sess.id}`;
+    try {
+      await updateDoc(doc(db, path), {
+        currentProviderPct: clampNumber(providerPct, 0, 100),
+        currentRequesterPct: clampNumber(requesterPct, 0, 100),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleEndSession = async (
+    sess: PowerSession,
+    reason: 'completed' | 'stopped_threshold',
+  ) => {
+    const path = `sessions/${sess.id}`;
+    try {
+      await updateDoc(doc(db, path), {
+        status: reason,
+        currentProviderPct: sess.currentProviderPct,
+        currentRequesterPct: sess.currentRequesterPct,
+        endedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'requests', sess.requestId), {
+        status: 'completed',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {
+        // Request may already be closed
+      });
+      if (profile) {
+        await updateDoc(doc(db, 'users', profile.uid), {
+          completedSessions: profile.completedSessions + 1,
+          updatedAt: serverTimestamp(),
+        });
+        setProfile((prev) =>
+          prev ? { ...prev, completedSessions: prev.completedSessions + 1 } : prev,
+        );
+      }
+      setToast(
+        reason === 'stopped_threshold'
+          ? 'Session stopped at battery threshold.'
+          : 'Session completed.',
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleReportIssue = async (sess: PowerSession, issue: string) => {
+    const path = `sessions/${sess.id}`;
+    try {
+      await updateDoc(doc(db, path), {
+        status: 'reported',
+        issueReport: sanitizeText(issue, VALIDATION_LIMITS.issueMax),
+        endedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setToast('Issue reported and session stopped.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleSubmitReview = async (
+    sess: PowerSession,
+    rating: number,
+    comment: string,
+  ) => {
+    if (!user || !profile) return;
+    const revieweeId = sess.requesterId === user.uid ? sess.providerId : sess.requesterId;
+    const revPath = 'reviews';
+    try {
+      await addDoc(collection(db, revPath), {
+        sessionId: sess.id,
+        reviewerId: user.uid,
+        reviewerName: sanitizeText(profile.displayName, VALIDATION_LIMITS.displayNameMax),
+        revieweeId,
+        rating: clampNumber(rating, 1, 5),
+        comment: sanitizeText(comment, VALIDATION_LIMITS.commentMax),
+        isPublic: true,
+        createdAt: serverTimestamp(),
+      });
+      setToast('Thank you for rating your session.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, revPath);
+    }
+  };
+
+  // --- Auth gate ---
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F4] dark:bg-[#070A08]">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-[#5A6B60] dark:text-[#96A89C]">
+          <BatteryCharging className="w-5 h-5 text-[#22C55E]" />
+          Loading LendAVolt...
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !user.emailVerified) {
+    return (
+      <OnboardingAuth
+        currentUser={user}
+        onEmailVerified={() => setVerificationTick((v) => v + 1)}
+        onTosAccepted={() => {
+          tosAcceptedRef.current = true;
+        }}
+      />
+    );
+  }
+
+  const appShell = (
+    <div className="min-h-screen bg-[#F4F6F4] dark:bg-[#070A08] text-[#0E1511] dark:text-[#ECF1ED] flex flex-col">
+      {/* Demo Key Quota Banner (Case A) */}
+      {quotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      <div className="flex-1 flex flex-col lg:flex-row">
+        {/* Desktop left navigation rail */}
+        <aside className="hidden lg:flex lg:flex-col lg:w-60 shrink-0 border-r border-[#DCE3DD] dark:border-[#19211C] bg-white dark:bg-[#0A0E0C] px-4 py-6 justify-between sticky top-0 h-screen">
+          <div className="space-y-8">
+            <div className="px-3 flex items-center gap-2">
+              <BatteryCharging className="w-6 h-6 text-[#22C55E]" />
+              <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
+                LendAVolt
+              </span>
+            </div>
+
+            <nav className="space-y-1" aria-label="Primary navigation">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                const showCount = item.id === 'requests' && pendingIncomingCount > 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    className={`w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#E9F6EE] dark:bg-[#132419] text-[#15803D] dark:text-[#4ADE80] font-semibold'
+                        : 'text-[#54665A] dark:text-[#93A498] hover:bg-[#F2F6F3] dark:hover:bg-[#121814] hover:text-[#0E1511] dark:hover:text-[#ECF1ED]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-3">
+                      <Icon className="w-4 h-4" />
+                      {item.label}
+                    </span>
+                    {showCount && (
+                      <span className="font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
+                        {pendingIncomingCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <p className="px-3 text-[11px] leading-relaxed text-[#6B7D71] dark:text-[#788A7E]">
+            Android battery-efficient OLED design · Approximate locations only
+          </p>
+        </aside>
+
+        {/* Main workspace */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Compact mobile top bar (52px) */}
+          <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 flex items-center justify-between bg-[#F4F6F4]/90 dark:bg-[#070A08]/90 backdrop-blur-md border-b border-[#DCE3DD] dark:border-[#19211C]">
+            <div className="flex items-center gap-2 shrink-0">
+              <BatteryCharging className="w-5 h-5 text-[#22C55E]" />
+              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
+                LendAVolt
+              </span>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-[#5A6B60] dark:text-[#8E9F93]">
+              {profile ? `${profile.currentBatteryPct}%` : ''}
+            </span>
+          </header>
+
+          <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 pt-5 lg:pt-8 pb-24 lg:pb-10">
+            {profileError ? (
+              <div className="py-16 max-w-md mx-auto text-center space-y-4">
+                <p className="text-sm font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
+                  Unable to load your profile
+                </p>
+                <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] leading-relaxed break-words">
+                  {profileError}
+                </p>
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setVerificationTick((v) => v + 1)}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#22C55E] text-[#051B0C] text-xs font-semibold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void signOut(auth)}
+                    className="min-h-[42px] px-4 rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-xs font-medium text-[#5A6B60] dark:text-[#96A89C] cursor-pointer"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </div>
+            ) : profileLoading || !profile ? (
+              <div className="py-20 text-center text-sm text-[#5A6B60] dark:text-[#8E9F93]">
+                Setting up your LendAVolt profile...
+              </div>
+            ) : section === 'home' ? (
+              <HomeView
+                profile={profile}
+                batterySupported={batterySupported}
+                isChargingDevice={isChargingDevice}
+                activeSession={activeSession}
+                pendingIncomingCount={pendingIncomingCount}
+                nearbyAvailableCount={
+                  allNearbyMembers.filter((m) => m.availableForSharing).length
+                }
+                onUpdatePrefs={handleUpdateProfile}
+                onOpenNearby={() => setSection('nearby')}
+                onOpenRequests={() => setSection('requests')}
+                onOpenActiveSession={() => {
+                  if (activeSession) setOpenSessionId(activeSession.id);
+                }}
+              />
+            ) : section === 'nearby' ? (
+              <NearbyView
+                members={allNearbyMembers}
+                center={center}
+                locating={locating}
+                locationNotice={locationNotice}
+                isDark={isDark}
+                quotaExceeded={quotaExceeded}
+                onRequestLocation={handleRequestLocation}
+                onSelectMember={(member) => setSelectedMember(member)}
+              />
+            ) : section === 'requests' ? (
+              <RequestsView
+                requests={allRequests}
+                currentUid={uid}
+                onAccept={(req) => handleUpdateRequestStatus(req, 'accepted')}
+                onDecline={(req) => handleUpdateRequestStatus(req, 'declined')}
+                onCancel={(req) => handleUpdateRequestStatus(req, 'cancelled')}
+                onStartSession={handleStartSession}
+              />
+            ) : section === 'activity' ? (
+              <ActivityView
+                sessions={allSessions}
+                currentUid={uid}
+                reviewedSessionIds={reviewedSessionIds}
+                onOpenSession={(sess) => setOpenSessionId(sess.id)}
+              />
+            ) : (
+              <ProfileView
+                profile={profile}
+                privateSettings={privateSettings}
+                reviews={reviews.filter((r) => r.revieweeId === uid)}
+                isDark={isDark}
+                onToggleTheme={() => setIsDark((v) => !v)}
+                onSaveProfile={handleUpdateProfile}
+                onSavePrivate={handleUpdatePrivate}
+                onSignOut={() => signOut(auth)}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Fixed Android Material 3 bottom tab bar (64px) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 dark:bg-[#0B0F0D]/95 backdrop-blur-md border-t border-[#DCE3DD] dark:border-[#1A231D] grid grid-cols-5 items-center"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          const showBadge = item.id === 'requests' && pendingIncomingCount > 0;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                active
+                  ? 'text-[#16A34A] dark:text-[#4ADE80]'
+                  : 'text-[#64756A] dark:text-[#84958A]'
+              }`}
+            >
+              <span className="relative">
+                <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
+                {showBadge && (
+                  <span className="sr-only">{pendingIncomingCount} pending</span>
+                )}
+              </span>
+              <span className="text-[10px] font-medium tracking-tight leading-none">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Toast confirmation */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#0E1511] dark:bg-[#ECF1ED] text-white dark:text-[#070A08] text-xs font-medium shadow-lg whitespace-nowrap"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Member profile + request sheet */}
+      {selectedMember && profile && (
+        <MemberDetailSheet
+          member={selectedMember}
+          currentUserProfile={profile}
+          reviews={reviews.filter((r) => r.revieweeId === selectedMember.uid)}
+          onClose={() => setSelectedMember(null)}
+          onSendRequest={handleSendRequest}
+        />
+      )}
+
+      {/* Active/past session monitor & live chat */}
+      {openSession && profile && (
+        <SessionPanel
+          session={openSession}
+          currentUid={uid}
+          currentName={profile.displayName}
+          onClose={() => setOpenSessionId(null)}
+          onUpdateProgress={handleUpdateSessionProgress}
+          onEndSession={handleEndSession}
+          onReportIssue={handleReportIssue}
+          onSubmitReview={handleSubmitReview}
+          alreadyReviewed={reviewedSessionIds.includes(openSession.id)}
+        />
+      )}
+    </div>
+  );
+
+  if (!mapsApiKey) {
+    return appShell;
+  }
+
+  return (
+    <APIProvider apiKey={mapsApiKey} language="en" region="US">
+      {appShell}
+    </APIProvider>
+  );
+}

@@ -1,0 +1,468 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val == request.time;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'username', 'osPlatform', 'availableForSharing',
+        'currentBatteryPct', 'shareUntilPct', 'minPreservePct', 'preferredSpeed',
+        'supportsReverseWireless', 'supportsUsbCPd', 'trustScore', 'reviewCount',
+        'completedSessions', 'cancelledSessions', 'reportedIssues',
+        'isEmailVerified', 'showDeviceInfo', 'showBatteryPct', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'username', 'photoUrl', 'bio', 'deviceModel',
+        'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd',
+        'availableForSharing', 'currentBatteryPct', 'shareUntilPct',
+        'minPreservePct', 'preferredSpeed', 'maxShareMah',
+        'approxLat', 'approxLng', 'approxAreaLabel',
+        'trustScore', 'reviewCount', 'completedSessions', 'cancelledSessions',
+        'reportedIssues', 'isEmailVerified', 'showDeviceInfo', 'showBatteryPct',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isNonEmptyString(data.displayName, 1, 60) &&
+      isNonEmptyString(data.username, 2, 32) &&
+      data.username.matches('^[a-zA-Z0-9_\\.]+$') &&
+      (!('photoUrl' in data) || isOptionalString(data.photoUrl, 500)) &&
+      (!('bio' in data) || isOptionalString(data.bio, 220)) &&
+      (!('deviceModel' in data) || isOptionalString(data.deviceModel, 80)) &&
+      data.osPlatform in ['android', 'ios'] &&
+      data.supportsReverseWireless is bool &&
+      data.supportsUsbCPd is bool &&
+      data.availableForSharing is bool &&
+      isNumberInRange(data.currentBatteryPct, 0, 100) &&
+      isNumberInRange(data.shareUntilPct, 5, 95) &&
+      isNumberInRange(data.minPreservePct, 5, 95) &&
+      data.preferredSpeed in ['standard', 'fast', 'eco'] &&
+      (!('maxShareMah' in data) || isNumberInRange(data.maxShareMah, 0, 10000)) &&
+      (!('approxLat' in data) || isNumberInRange(data.approxLat, -90, 90)) &&
+      (!('approxLng' in data) || isNumberInRange(data.approxLng, -180, 180)) &&
+      (!('approxAreaLabel' in data) || isOptionalString(data.approxAreaLabel, 80)) &&
+      isNumberInRange(data.trustScore, 0, 5) &&
+      isNumberInRange(data.reviewCount, 0, 100000) &&
+      isNumberInRange(data.completedSessions, 0, 100000) &&
+      isNumberInRange(data.cancelledSessions, 0, 100000) &&
+      isNumberInRange(data.reportedIssues, 0, 100000) &&
+      data.isEmailVerified is bool &&
+      data.showDeviceInfo is bool &&
+      data.showBatteryPct is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll([
+        'ownerId', 'tosAccepted', 'locationSharingEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'email', 'tosAccepted', 'locationSharingEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      (!('email' in data) || isOptionalString(data.email, 180)) &&
+      data.tosAccepted is bool &&
+      data.locationSharingEnabled is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidChargingRequest(data) {
+      return data.keys().hasAll([
+        'requesterId', 'requesterName', 'requesterDevice', 'requesterBatteryPct',
+        'providerId', 'providerName', 'providerDevice', 'providerBatteryPct',
+        'method', 'requestedMinutes', 'targetPct', 'meetupNote',
+        'status', 'isSampleHost', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'requesterId', 'requesterName', 'requesterPhoto', 'requesterDevice', 'requesterBatteryPct',
+        'providerId', 'providerName', 'providerPhoto', 'providerDevice', 'providerBatteryPct',
+        'method', 'requestedMinutes', 'targetPct', 'meetupNote',
+        'status', 'isSampleHost', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.requesterId) &&
+      isNonEmptyString(data.requesterName, 1, 60) &&
+      (!('requesterPhoto' in data) || isOptionalString(data.requesterPhoto, 500)) &&
+      isNonEmptyString(data.requesterDevice, 1, 80) &&
+      isNumberInRange(data.requesterBatteryPct, 0, 100) &&
+      isValidId(data.providerId) &&
+      isNonEmptyString(data.providerName, 1, 60) &&
+      (!('providerPhoto' in data) || isOptionalString(data.providerPhoto, 500)) &&
+      isNonEmptyString(data.providerDevice, 1, 80) &&
+      isNumberInRange(data.providerBatteryPct, 0, 100) &&
+      data.method in ['wireless', 'wired'] &&
+      isNumberInRange(data.requestedMinutes, 5, 120) &&
+      isNumberInRange(data.targetPct, 5, 100) &&
+      isNonEmptyString(data.meetupNote, 0, 240) &&
+      data.status in ['pending', 'accepted', 'declined', 'cancelled', 'in_session', 'completed'] &&
+      data.isSampleHost is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidChargingSession(data) {
+      return data.keys().hasAll([
+        'requestId', 'requesterId', 'requesterName', 'providerId', 'providerName',
+        'method', 'targetSpeed', 'startProviderPct', 'currentProviderPct',
+        'minPreservePct', 'startRequesterPct', 'currentRequesterPct',
+        'meetupSpot', 'status', 'isSampleHost', 'startedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'requestId', 'requesterId', 'requesterName', 'providerId', 'providerName',
+        'method', 'targetSpeed', 'startProviderPct', 'currentProviderPct',
+        'minPreservePct', 'startRequesterPct', 'currentRequesterPct',
+        'meetupSpot', 'status', 'issueReport', 'isSampleHost',
+        'startedAt', 'endedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.requestId) &&
+      isValidId(data.requesterId) &&
+      isNonEmptyString(data.requesterName, 1, 60) &&
+      isValidId(data.providerId) &&
+      isNonEmptyString(data.providerName, 1, 60) &&
+      data.method in ['wireless', 'wired'] &&
+      data.targetSpeed in ['standard', 'fast', 'eco'] &&
+      isNumberInRange(data.startProviderPct, 0, 100) &&
+      isNumberInRange(data.currentProviderPct, 0, 100) &&
+      isNumberInRange(data.minPreservePct, 5, 95) &&
+      isNumberInRange(data.startRequesterPct, 0, 100) &&
+      isNumberInRange(data.currentRequesterPct, 0, 100) &&
+      isNonEmptyString(data.meetupSpot, 0, 160) &&
+      data.status in ['active', 'completed', 'stopped_threshold', 'reported'] &&
+      (!('issueReport' in data) || isOptionalString(data.issueReport, 400)) &&
+      data.isSampleHost is bool &&
+      data.startedAt is timestamp &&
+      (!('endedAt' in data) || data.endedAt is timestamp) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSessionMessage(data) {
+      return data.keys().hasAll(['sessionId', 'senderId', 'senderName', 'text', 'createdAt']) &&
+      data.keys().hasOnly(['sessionId', 'senderId', 'senderName', 'text', 'createdAt']) &&
+      isValidId(data.sessionId) &&
+      isValidId(data.senderId) &&
+      isNonEmptyString(data.senderName, 1, 60) &&
+      isNonEmptyString(data.text, 1, 500) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidUserReview(data) {
+      return data.keys().hasAll([
+        'sessionId', 'reviewerId', 'reviewerName', 'revieweeId',
+        'rating', 'comment', 'isPublic', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'sessionId', 'reviewerId', 'reviewerName', 'revieweeId',
+        'rating', 'comment', 'isPublic', 'createdAt'
+      ]) &&
+      isValidId(data.sessionId) &&
+      isValidId(data.reviewerId) &&
+      isNonEmptyString(data.reviewerName, 1, 60) &&
+      isValidId(data.revieweeId) &&
+      isNumberInRange(data.rating, 1, 5) &&
+      isNonEmptyString(data.comment, 0, 400) &&
+      data.isPublic == true &&
+      data.createdAt is timestamp;
+    }
+
+    function isSessionParticipant(sessionId) {
+      let sess = get(/databases/$(database)/documents/sessions/$(sessionId)).data;
+      return sess.requesterId == request.auth.uid || sess.providerId == request.auth.uid;
+    }
+
+    // --- 1. Public Community Profiles (NO PII) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (
+        userId == request.auth.uid || existing().availableForSharing == true
+      );
+      allow list: if isSignedIn() && resource.data.availableForSharing == true;
+
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().trustScore == 0 &&
+        incoming().reviewCount == 0 &&
+        incoming().completedSessions == 0 &&
+        incoming().cancelledSessions == 0 &&
+        incoming().reportedIssues == 0 &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'username', 'photoUrl', 'bio', 'deviceModel',
+            'osPlatform', 'supportsReverseWireless', 'supportsUsbCPd',
+            'availableForSharing', 'currentBatteryPct', 'shareUntilPct',
+            'minPreservePct', 'preferredSpeed', 'maxShareMah',
+            'approxLat', 'approxLng', 'approxAreaLabel',
+            'isEmailVerified', 'showDeviceInfo', 'showBatteryPct', 'updatedAt'
+          ]) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completedSessions', 'updatedAt']) &&
+            incoming().completedSessions == existing().completedSessions + 1
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['cancelledSessions', 'updatedAt']) &&
+            incoming().cancelledSessions == existing().cancelledSessions + 1
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- 2. Private User PII & Privacy Preferences ---
+    match /users_private/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && userId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        userId == request.auth.uid &&
+        isValidUserPrivate(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        userId == request.auth.uid &&
+        isValidUserPrivate(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'tosAccepted', 'locationSharingEnabled', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- 3. Battery-Sharing Requests ---
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        existing().requesterId == request.auth.uid || existing().providerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.requesterId == request.auth.uid || resource.data.providerId == request.auth.uid
+      );
+
+      allow create: if isValidId(requestId) &&
+        isVerified() &&
+        isValidChargingRequest(incoming()) &&
+        incoming().requesterId == request.auth.uid &&
+        incoming().requesterId != incoming().providerId &&
+        incoming().status == 'pending' &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (incoming().isSampleHost == true && incoming().providerId.matches('^sample_[a-zA-Z0-9_]+$')) ||
+          (
+            incoming().isSampleHost == false &&
+            exists(/databases/$(database)/documents/users/$(incoming().providerId)) &&
+            get(/databases/$(database)/documents/users/$(incoming().providerId)).data.availableForSharing == true
+          )
+        );
+
+      allow update: if isValidId(requestId) &&
+        isVerified() &&
+        isValidChargingRequest(incoming()) &&
+        !(existing().status in ['declined', 'cancelled', 'completed']) &&
+        incoming().requesterId == existing().requesterId &&
+        incoming().providerId == existing().providerId &&
+        incoming().isSampleHost == existing().isSampleHost &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (
+            existing().status == 'pending' &&
+            incoming().status in ['accepted', 'declined'] &&
+            (existing().providerId == request.auth.uid || (existing().isSampleHost == true && existing().requesterId == request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().status in ['pending', 'accepted'] &&
+            incoming().status == 'cancelled' &&
+            existing().requesterId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'accepted' &&
+            incoming().status == 'in_session' &&
+            (existing().requesterId == request.auth.uid || existing().providerId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'in_session' &&
+            incoming().status == 'completed' &&
+            (existing().requesterId == request.auth.uid || existing().providerId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- 4. Active & Historical Charging Sessions ---
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (
+        existing().requesterId == request.auth.uid || existing().providerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.requesterId == request.auth.uid || resource.data.providerId == request.auth.uid
+      );
+
+      allow create: if isValidId(sessionId) &&
+        isVerified() &&
+        isValidChargingSession(incoming()) &&
+        (incoming().requesterId == request.auth.uid || incoming().providerId == request.auth.uid) &&
+        incoming().status == 'active' &&
+        isValidTimestamp(incoming().startedAt) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        exists(/databases/$(database)/documents/requests/$(incoming().requestId)) &&
+        get(/databases/$(database)/documents/requests/$(incoming().requestId)).data.requesterId == incoming().requesterId &&
+        get(/databases/$(database)/documents/requests/$(incoming().requestId)).data.providerId == incoming().providerId &&
+        get(/databases/$(database)/documents/requests/$(incoming().requestId)).data.status in ['accepted', 'in_session'];
+
+      allow update: if isValidId(sessionId) &&
+        isVerified() &&
+        isValidChargingSession(incoming()) &&
+        existing().status == 'active' &&
+        incoming().requestId == existing().requestId &&
+        incoming().requesterId == existing().requesterId &&
+        incoming().providerId == existing().providerId &&
+        incoming().isSampleHost == existing().isSampleHost &&
+        incoming().startedAt == existing().startedAt &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (existing().requesterId == request.auth.uid || existing().providerId == request.auth.uid) &&
+        (
+          (
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentProviderPct', 'currentRequesterPct', 'targetSpeed', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().status in ['completed', 'stopped_threshold'] &&
+            isValidTimestamp(incoming().endedAt) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'currentProviderPct', 'currentRequesterPct', 'endedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().status == 'reported' &&
+            isValidTimestamp(incoming().endedAt) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'issueReport', 'endedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      // --- 4a. Session In-App Messages (Master Gate on parent session) ---
+      match /messages/{messageId} {
+        allow get: if isValidId(sessionId) && isValidId(messageId) && isSignedIn() && isSessionParticipant(sessionId);
+        allow list: if isValidId(sessionId) && isSignedIn() && isSessionParticipant(sessionId);
+
+        allow create: if isValidId(sessionId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          isValidSessionMessage(incoming()) &&
+          incoming().sessionId == sessionId &&
+          incoming().senderId == request.auth.uid &&
+          isValidTimestamp(incoming().createdAt) &&
+          isSessionParticipant(sessionId);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // --- 5. Post-Session Trust Reviews ---
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn() && (
+        existing().isPublic == true ||
+        existing().reviewerId == request.auth.uid ||
+        existing().revieweeId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.isPublic == true ||
+        resource.data.reviewerId == request.auth.uid ||
+        resource.data.revieweeId == request.auth.uid
+      );
+
+      allow create: if isValidId(reviewId) &&
+        isVerified() &&
+        isValidUserReview(incoming()) &&
+        incoming().reviewerId == request.auth.uid &&
+        incoming().reviewerId != incoming().revieweeId &&
+        isValidTimestamp(incoming().createdAt) &&
+        exists(/databases/$(database)/documents/sessions/$(incoming().sessionId)) &&
+        get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status in ['completed', 'stopped_threshold', 'reported'] &&
+        (
+          (
+            get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.requesterId == request.auth.uid &&
+            get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.providerId == incoming().revieweeId
+          ) ||
+          (
+            get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.providerId == request.auth.uid &&
+            get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.requesterId == incoming().revieweeId
+          )
+        );
+
+      allow update, delete: if false;
+    }
+  }
+}

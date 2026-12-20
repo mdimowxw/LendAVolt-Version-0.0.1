@@ -1,0 +1,8 @@
+{
+  "appId": "com.lendavolt.app",
+  "appName": "LendAVolt",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

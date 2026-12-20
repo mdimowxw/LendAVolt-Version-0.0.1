@@ -1,0 +1,6 @@
+{
+  "name": "LendAVolt",
+  "description": "Community battery-sharing platform for Android and iPhone users to find nearby trusted helpers, coordinate wired or reverse wireless charging, and chat safely.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
