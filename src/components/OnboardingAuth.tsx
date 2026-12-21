@@ -51,6 +51,16 @@ export function OnboardingAuth({
       setErrorMsg('Please accept the Terms of Service and Privacy Policy to continue.');
       return;
     }
+    const isNativeApk = Boolean(
+      (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } })
+        .Capacitor?.isNativePlatform?.(),
+    );
+    if (isNativeApk) {
+      setErrorMsg(
+        'Google Sign-In popups are blocked inside Android APKs. Please use Email Sign In / Sign Up right now (native Google Sign-In requires adding the Capacitor Firebase Auth plugin and your SHA-1 fingerprint).',
+      );
+      return;
+    }
     setLoading(true);
     setErrorMsg('');
     setInfoMsg('');
@@ -195,7 +205,7 @@ export function OnboardingAuth({
   return (
     <div className="min-h-screen bg-[#F4F6F4] dark:bg-[#070A08] flex flex-col lg:grid lg:grid-cols-12">
       {/* Editorial photography panel */}
-      <div className="relative lg:col-span-7 min-h-[260px] lg:min-h-screen overflow-hidden flex flex-col justify-end">
+      <div className="relative lg:col-span-7 min-h-[260px] shrink-0 lg:min-h-screen overflow-hidden flex flex-col justify-end">
         {!heroError ? (
           <img
             src={ONBOARDING_HERO_IMAGE}
@@ -209,7 +219,7 @@ export function OnboardingAuth({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-[#070A08] via-[#070A08]/60 to-[#070A08]/25" />
 
-        <div className="relative z-10 p-6 pt-[max(1.5rem,env(safe-area-inset-top))] lg:p-12 max-w-2xl space-y-5">
+        <div className="relative z-10 p-6 pt-[max(2.5rem,env(safe-area-inset-top))] lg:p-12 max-w-2xl space-y-5">
           <div className="inline-flex items-center gap-2 text-white">
             <BatteryCharging className="w-6 h-6 text-[#22C55E]" />
             <span className="font-display text-xl font-bold tracking-tight">LendAVolt</span>
@@ -238,7 +248,7 @@ export function OnboardingAuth({
       </div>
 
       {/* Auth panel */}
-      <div className="lg:col-span-5 flex items-center justify-center p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-10 lg:p-14">
+      <div className="lg:col-span-5 flex items-center justify-center p-6 pb-[max(3.5rem,env(safe-area-inset-bottom))] sm:p-10 lg:p-14">
         <div className="w-full max-w-sm space-y-6">
           <div className="space-y-1.5">
             <h2 className="text-2xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">

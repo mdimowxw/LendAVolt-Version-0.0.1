@@ -38,11 +38,11 @@ interface HardwareBatteryPluginBridge {
     (
       eventName: 'batteryChange',
       listenerFunc: (data: HardwareBatteryInfo) => void,
-    ): Promise<CapacitorPluginListenerHandle>;
+    ): CapacitorPluginListenerHandle | Promise<CapacitorPluginListenerHandle>;
     (
       eventName: 'usbSafetyChange',
       listenerFunc: (data: UsbSafetyStatus) => void,
-    ): Promise<CapacitorPluginListenerHandle>;
+    ): CapacitorPluginListenerHandle | Promise<CapacitorPluginListenerHandle>;
   };
 }
 
@@ -63,6 +63,58 @@ function getBridge(): HardwareBatteryPluginBridge | null {
     return null;
   }
   return plugin;
+}
+
+function removeHandleSafely(handle: CapacitorPluginListenerHandle | null): void {
+  if (!handle || typeof handle.remove !== 'function') return;
+  try {
+    void Promise.resolve(handle.remove()).catch(() => {
+      // Listener already removed
+    });
+  } catch {
+    // Ignore synchronous remove errors
+  }
+}
+
+function attachListenerSafely<T extends 'batteryChange' | 'usbSafetyChange'>(
+  bridge: HardwareBatteryPluginBridge,
+  eventName: T,
+  onEvent: T extends 'batteryChange'
+    ? (data: HardwareBatteryInfo) => void
+    : (data: UsbSafetyStatus) => void,
+  isDisposed: () => boolean,
+  onHandle: (handle: CapacitorPluginListenerHandle) => void,
+): void {
+  if (typeof bridge.addListener !== 'function') return;
+  try {
+    const result =
+      eventName === 'batteryChange'
+        ? bridge.addListener(
+            'batteryChange',
+            onEvent as (data: HardwareBatteryInfo) => void,
+          )
+        : bridge.addListener(
+            'usbSafetyChange',
+            onEvent as (data: UsbSafetyStatus) => void,
+          );
+
+    // Capacitor Android returns the listener handle synchronously on direct Plugins access,
+    // whereas newer JS proxies return a Promise. Promise.resolve handles both safely.
+    void Promise.resolve(result)
+      .then((handle) => {
+        if (!handle || typeof handle.remove !== 'function') return;
+        if (isDisposed()) {
+          removeHandleSafely(handle);
+        } else {
+          onHandle(handle);
+        }
+      })
+      .catch(() => {
+        // Event listener unsupported on this Capacitor runtime
+      });
+  } catch {
+    // Ignore unsupported addListener implementations
+  }
 }
 
 export function isNativeHardwareBatteryAvailable(): boolean {
@@ -98,8 +150,7 @@ export function subscribeNativeHardwareBattery(
   let disposed = false;
   let listenerHandle: CapacitorPluginListenerHandle | null = null;
 
-  void bridge
-    .getBatteryInfo()
+  void Promise.resolve(bridge.getBatteryInfo())
     .then((info) => {
       if (!disposed) onUpdate(info);
     })
@@ -107,28 +158,22 @@ export function subscribeNativeHardwareBattery(
       // Native plugin unavailable or rejected
     });
 
-  if (typeof bridge.addListener === 'function') {
-    void bridge
-      .addListener('batteryChange', (info) => {
-        if (!disposed) onUpdate(info);
-      })
-      .then((handle) => {
-        if (disposed) {
-          void handle.remove();
-        } else {
-          listenerHandle = handle;
-        }
-      })
-      .catch(() => {
-        // Event listener unsupported on this Capacitor runtime
-      });
-  }
+  attachListenerSafely(
+    bridge,
+    'batteryChange',
+    (info) => {
+      if (!disposed) onUpdate(info);
+    },
+    () => disposed,
+    (handle) => {
+      listenerHandle = handle;
+    },
+  );
 
   return () => {
     disposed = true;
-    if (listenerHandle) {
-      void listenerHandle.remove();
-    }
+    removeHandleSafely(listenerHandle);
+    listenerHandle = null;
   };
 }
 
@@ -141,8 +186,7 @@ export function subscribeNativeUsbSafety(
   let disposed = false;
   let listenerHandle: CapacitorPluginListenerHandle | null = null;
 
-  void bridge
-    .getUsbSafetyStatus()
+  void Promise.resolve(bridge.getUsbSafetyStatus())
     .then((status) => {
       if (!disposed) onUpdate(status);
     })
@@ -150,27 +194,21 @@ export function subscribeNativeUsbSafety(
       // USB safety check unsupported
     });
 
-  if (typeof bridge.addListener === 'function') {
-    void bridge
-      .addListener('usbSafetyChange', (status) => {
-        if (!disposed) onUpdate(status);
-      })
-      .then((handle) => {
-        if (disposed) {
-          void handle.remove();
-        } else {
-          listenerHandle = handle;
-        }
-      })
-      .catch(() => {
-        // Event listener unsupported on this Capacitor runtime
-      });
-  }
+  attachListenerSafely(
+    bridge,
+    'usbSafetyChange',
+    (status) => {
+      if (!disposed) onUpdate(status);
+    },
+    () => disposed,
+    (handle) => {
+      listenerHandle = handle;
+    },
+  );
 
   return () => {
     disposed = true;
-    if (listenerHandle) {
-      void listenerHandle.remove();
-    }
+    removeHandleSafely(listenerHandle);
+    listenerHandle = null;
   };
 }

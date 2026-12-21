@@ -84,6 +84,12 @@ export function parseFirestoreErrorMessage(err: unknown): string {
   if (raw.includes('auth/operation-not-allowed')) {
     return 'Enable this sign-in method in Firebase Console under Authentication → Sign-in method.';
   }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'Google Sign-In cannot run from this app domain yet. Use Email Sign In / Sign Up in the APK, or add localhost under Firebase Console → Authentication → Settings → Authorized domains.';
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return 'The sign-in popup was blocked by your browser or Android WebView. Use Email Sign In / Sign Up instead.';
+  }
   if (raw.includes('auth/popup-closed-by-user')) {
     return 'Sign-in window closed before completing.';
   }
