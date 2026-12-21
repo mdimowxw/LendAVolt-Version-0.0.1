@@ -11,15 +11,36 @@ export const VALIDATION_LIMITS = {
   issueMax: 400,
   areaLabelMax: 80,
   emailMax: 180,
-  photoUrlMax: 500,
+  photoUrlMax: 40000,
+  photoUrlHttpMax: 500,
   batteryCapacityMin: 1000,
   batteryCapacityMax: 20000,
 } as const;
 
 export const USERNAME_PATTERN = /^[a-zA-Z0-9_.]+$/;
+const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_HTTP_OR_ASSET_PATTERN = /^(https?:\/\/|\/src\/|\/assets\/)/;
 
 export function sanitizeText(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
+}
+
+export function sanitizePhotoUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.length <= VALIDATION_LIMITS.photoUrlMax &&
+    SAFE_DATA_IMAGE_PATTERN.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (
+    trimmed.length <= VALIDATION_LIMITS.photoUrlHttpMax &&
+    SAFE_HTTP_OR_ASSET_PATTERN.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
 }
 
 export function sanitizeUsername(raw: string): string {

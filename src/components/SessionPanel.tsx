@@ -21,13 +21,17 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { MEETUP_GUIDE_IMAGE } from '../data/communityHosts';
+import type { UsbSafetyStatus } from '../lib/nativeBattery';
 import { formatRelativeTime, sanitizeText, VALIDATION_LIMITS } from '../lib/validation';
 import type { ChatNote, PowerSession } from '../types/models';
+import { UsbSafetyCard } from './UsbSafetyCard';
 
 interface SessionPanelProps {
   session: PowerSession;
   currentUid: string;
   currentName: string;
+  usbSafety?: UsbSafetyStatus | null;
+  onRefreshUsbSafety?: () => Promise<void>;
   onClose: () => void;
   onUpdateProgress: (session: PowerSession, providerPct: number, requesterPct: number) => Promise<void>;
   onEndSession: (session: PowerSession, reason: 'completed' | 'stopped_threshold') => Promise<void>;
@@ -40,6 +44,8 @@ export function SessionPanel({
   session,
   currentUid,
   currentName,
+  usbSafety = null,
+  onRefreshUsbSafety,
   onClose,
   onUpdateProgress,
   onEndSession,
@@ -197,6 +203,14 @@ export function SessionPanel({
               </div>
             )}
 
+            {isActive && (session.method === 'wired' || (usbSafety && usbSafety.riskLevel !== 'safe')) && (
+              <UsbSafetyCard
+                usbSafety={usbSafety}
+                onRefresh={onRefreshUsbSafety}
+                compact={!usbSafety || usbSafety.riskLevel === 'safe'}
+              />
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-2xl bg-[#F2F6F3] dark:bg-[#141B17] p-4">
                 <p className="text-[11px] text-[#5B6D61] dark:text-[#8A9C90]">
@@ -312,9 +326,14 @@ export function SessionPanel({
               </div>
             ) : (
               <form onSubmit={handleReviewSubmit} className="space-y-3 pt-2 border-t border-[#E3EAE4] dark:border-[#1A221D]">
-                <h3 className="text-sm font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-                  Rate your session with {partnerName}
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#0E1511] dark:text-[#ECF1ED]">
+                    Rate {partnerName} (1–5 stars)
+                  </h3>
+                  <span className="text-xs font-mono font-semibold tabular-nums text-amber-500">
+                    {rating} / 5
+                  </span>
+                </div>
                 <div className="flex items-center gap-1.5">
                   {[1, 2, 3, 4, 5].map((value) => (
                     <button

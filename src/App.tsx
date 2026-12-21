@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import {
+  deleteUser,
+  EmailAuthProvider,
+  onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -40,12 +49,23 @@ import {
 } from './lib/deviceBattery';
 import {
   getNativeHardwareBattery,
+  getNativeUsbSafety,
   subscribeNativeHardwareBattery,
+  subscribeNativeUsbSafety,
   type HardwareBatteryInfo,
+  type UsbSafetyStatus,
 } from './lib/nativeBattery';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
+import { loadThemePrefs, saveThemePrefs, type AccentScheme } from './lib/theme';
 import {
   clampNumber,
+  sanitizePhotoUrl,
   sanitizeText,
   sanitizeUsername,
   VALIDATION_LIMITS,
@@ -67,7 +87,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: typeof Home }[] = [
   { id: 'nearby', label: 'Nearby', icon: MapPin },
   { id: 'requests', label: 'Requests', icon: Bell },
   { id: 'activity', label: 'Activity', icon: Clock },
-  { id: 'profile', label: 'Profile', icon: UserIcon },
+  { id: 'profile', label: 'Account', icon: UserIcon },
 ];
 
 export default function App() {
@@ -97,17 +117,21 @@ export default function App() {
   const [isChargingDevice, setIsChargingDevice] = useState(false);
   const [dischargingMinutes, setDischargingMinutes] = useState<number | null>(null);
   const [hardwareInfo, setHardwareInfo] = useState<HardwareBatteryInfo | null>(null);
+  const [usbSafety, setUsbSafety] = useState<UsbSafetyStatus | null>(null);
 
-  const [isDark, setIsDark] = useState(true);
+  const initialTheme = useMemo(() => loadThemePrefs(), []);
+  const [isDark, setIsDark] = useState(initialTheme.isDark);
+  const [accentScheme, setAccentScheme] = useState<AccentScheme>(initialTheme.accentScheme);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [toast, setToast] = useState('');
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState('');
 
   const tosAcceptedRef = useRef(true);
   const lastSyncedBatteryRef = useRef<number | null>(null);
   const batterySyncTimerRef = useRef<number | null>(null);
   const mapsApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
-  // Sync Tailwind v4 class-based dark theme on <html>
+  // Sync Tailwind v4 class-based dark theme and accent scheme on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (isDark) {
@@ -115,7 +139,9 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-  }, [isDark]);
+    root.dataset.accent = accentScheme;
+    saveThemePrefs(isDark, accentScheme);
+  }, [isDark, accentScheme]);
 
   // Listen for Google Maps Platform quota/auth events (Case A Demo Key defense)
   useEffect(() => {
@@ -178,11 +204,15 @@ export default function App() {
           setTokenReadyForUid(user.uid);
         }
 
-        const [battery, nativeHw] = await Promise.all([
+        const [battery, nativeHw, nativeUsb] = await Promise.all([
           readDeviceBattery(),
           getNativeHardwareBattery(),
+          getNativeUsbSafety(),
         ]);
         if (active) {
+          if (nativeUsb) {
+            setUsbSafety(nativeUsb);
+          }
           if (nativeHw) {
             setHardwareInfo(nativeHw);
             setBatterySupported(true);
@@ -228,7 +258,7 @@ export default function App() {
             uid: user.uid,
             displayName: sanitizeText(rawName, VALIDATION_LIMITS.displayNameMax),
             username: initialUsername,
-            photoUrl: sanitizeText(user.photoURL || '', VALIDATION_LIMITS.photoUrlMax),
+            photoUrl: sanitizePhotoUrl(user.photoURL || ''),
             bio: 'Happy to share spare charge in safe public places.',
             deviceModel: sanitizeText(hardwareModel, VALIDATION_LIMITS.deviceModelMax),
             osPlatform: device.osPlatform,
@@ -357,6 +387,10 @@ export default function App() {
       }
     });
 
+    const unsubUsb = subscribeNativeUsbSafety((status) => {
+      setUsbSafety(status);
+    });
+
     const unsubBattery = subscribeDeviceBattery((reading) => {
       if (!reading.supported) return;
       setBatterySupported(true);
@@ -367,6 +401,7 @@ export default function App() {
 
     return () => {
       unsubNative();
+      unsubUsb();
       unsubBattery();
       if (batterySyncTimerRef.current !== null) {
         window.clearTimeout(batterySyncTimerRef.current);
@@ -523,6 +558,7 @@ export default function App() {
   // --- Handlers ---
   const handleUpdateProfile = async (patch: Partial<MemberProfile>) => {
     if (!user || !profile) return;
+    const prevProfile = profile;
     const merged: MemberProfile = { ...profile, ...patch };
     setProfile(merged);
     try {
@@ -531,6 +567,7 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      setProfile(prevProfile);
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     }
   };
@@ -545,6 +582,74 @@ export default function App() {
       setPrivateSettings((prev) => (prev ? { ...prev, ...patch } : prev));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users_private/${user.uid}`);
+    }
+  };
+
+  const handleDeleteAccount = async (password?: string) => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) return;
+
+    const uidToDelete = activeUser.uid;
+    const providerIds = activeUser.providerData.map((p) => p.providerId);
+    const hasPassword = providerIds.includes('password');
+    const hasGoogle = providerIds.includes('google.com');
+
+    try {
+      // Re-authenticate before deleting data so Auth deletion won't fail afterward
+      if (hasPassword && activeUser.email && password) {
+        const credential = EmailAuthProvider.credential(activeUser.email, password);
+        await reauthenticateWithCredential(activeUser, credential);
+      } else if (hasGoogle) {
+        await reauthenticateWithPopup(activeUser, googleProvider);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('wrong-password') || msg.includes('invalid-credential')) {
+        throw new Error('Incorrect password. Please try again.');
+      }
+      if (msg.includes('popup-closed-by-user')) {
+        throw new Error('Verification popup was closed. Please try again.');
+      }
+      throw new Error('Could not verify your identity. Please sign out, sign back in, and try again.');
+    }
+
+    // Delete private and public profile documents while auth token is still valid
+    await deleteDoc(doc(db, 'users_private', uidToDelete)).catch(() => {
+      // Ignore missing private doc
+    });
+    await deleteDoc(doc(db, 'users', uidToDelete)).catch(() => {
+      // Ignore missing public doc
+    });
+
+    try {
+      await deleteUser(activeUser);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('requires-recent-login')) {
+        throw new Error('For security, please sign out, sign back in, and try deleting again.');
+      }
+      throw new Error('Unable to delete your sign-in account right now. Please try again.');
+    }
+
+    // Clear all local state and return to the sign-in / sign-up screen
+    setProfile(null);
+    setPrivateSettings(null);
+    setRegisteredMembers([]);
+    setRequestsOut([]);
+    setRequestsIn([]);
+    setSessionsOut([]);
+    setSessionsIn([]);
+    setReviews([]);
+    setSelectedMember(null);
+    setOpenSessionId(null);
+    setSection('home');
+    setAccountDeletedNotice('Your account has been permanently deleted.');
+  };
+
+  const handleRefreshUsbSafety = async () => {
+    const status = await getNativeUsbSafety();
+    if (status) {
+      setUsbSafety(status);
     }
   };
 
@@ -590,7 +695,7 @@ export default function App() {
       await addDoc(collection(db, reqPath), {
         requesterId: user.uid,
         requesterName: sanitizeText(profile.displayName, VALIDATION_LIMITS.displayNameMax),
-        requesterPhoto: sanitizeText(profile.photoUrl || '', VALIDATION_LIMITS.photoUrlMax),
+        requesterPhoto: sanitizePhotoUrl(profile.photoUrl || ''),
         requesterDevice: sanitizeText(
           profile.deviceModel || 'Android Phone',
           VALIDATION_LIMITS.deviceModelMax,
@@ -601,10 +706,7 @@ export default function App() {
           payload.provider.displayName,
           VALIDATION_LIMITS.displayNameMax,
         ),
-        providerPhoto: sanitizeText(
-          payload.provider.photoUrl || '',
-          VALIDATION_LIMITS.photoUrlMax,
-        ),
+        providerPhoto: sanitizePhotoUrl(payload.provider.photoUrl || ''),
         providerDevice: sanitizeText(
           payload.provider.deviceModel || 'Smartphone',
           VALIDATION_LIMITS.deviceModelMax,
@@ -800,9 +902,11 @@ export default function App() {
     return (
       <OnboardingAuth
         currentUser={user}
+        initialNotice={accountDeletedNotice}
         onEmailVerified={() => setVerificationTick((v) => v + 1)}
         onTosAccepted={() => {
           tosAcceptedRef.current = true;
+          setAccountDeletedNotice('');
         }}
       />
     );
@@ -927,6 +1031,8 @@ export default function App() {
                 isChargingDevice={isChargingDevice}
                 dischargingMinutes={dischargingMinutes}
                 hardwareInfo={hardwareInfo}
+                usbSafety={usbSafety}
+                onRefreshUsbSafety={handleRefreshUsbSafety}
                 activeSession={activeSession}
                 pendingIncomingCount={pendingIncomingCount}
                 nearbyAvailableCount={
@@ -972,10 +1078,16 @@ export default function App() {
                 privateSettings={privateSettings}
                 reviews={reviews.filter((r) => r.revieweeId === uid)}
                 isDark={isDark}
+                accentScheme={accentScheme}
                 onToggleTheme={() => setIsDark((v) => !v)}
+                onChangeAccent={setAccentScheme}
                 onSaveProfile={handleUpdateProfile}
                 onSavePrivate={handleUpdatePrivate}
                 onSignOut={() => signOut(auth)}
+                onDeleteAccount={handleDeleteAccount}
+                userEmail={user.email}
+                hasPasswordProvider={user.providerData.some((p) => p.providerId === 'password')}
+                hasGoogleProvider={user.providerData.some((p) => p.providerId === 'google.com')}
               />
             )}
           </main>
@@ -1043,6 +1155,8 @@ export default function App() {
           session={openSession}
           currentUid={uid}
           currentName={profile.displayName}
+          usbSafety={usbSafety}
+          onRefreshUsbSafety={handleRefreshUsbSafety}
           onClose={() => setOpenSessionId(null)}
           onUpdateProgress={handleUpdateSessionProgress}
           onEndSession={handleEndSession}

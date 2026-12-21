@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { BatteryRing } from './BatteryRing';
+import { UsbSafetyCard } from './UsbSafetyCard';
 import {
   calculateEstimatedMinutes,
   calculateShareableMah,
@@ -19,7 +20,7 @@ import {
   getTrustLabel,
 } from '../lib/deviceBattery';
 import { GEAR_OPTIONS, sanitizeGearList } from '../lib/gear';
-import type { HardwareBatteryInfo } from '../lib/nativeBattery';
+import type { HardwareBatteryInfo, UsbSafetyStatus } from '../lib/nativeBattery';
 import { clampNumber, VALIDATION_LIMITS } from '../lib/validation';
 import type {
   GearOption,
@@ -35,6 +36,8 @@ interface HomeViewProps {
   isChargingDevice: boolean;
   dischargingMinutes: number | null;
   hardwareInfo: HardwareBatteryInfo | null;
+  usbSafety: UsbSafetyStatus | null;
+  onRefreshUsbSafety: () => Promise<void>;
   activeSession: PowerSession | null;
   pendingIncomingCount: number;
   nearbyAvailableCount: number;
@@ -50,6 +53,8 @@ export function HomeView({
   isChargingDevice,
   dischargingMinutes,
   hardwareInfo,
+  usbSafety,
+  onRefreshUsbSafety,
   activeSession,
   pendingIncomingCount,
   nearbyAvailableCount,
@@ -561,6 +566,13 @@ export function HomeView({
           </div>
         </section>
       </div>
+
+      {/* Real-time USB data-theft / juice-jacking safety shield */}
+      <UsbSafetyCard
+        usbSafety={usbSafety}
+        onRefresh={onRefreshUsbSafety}
+        compact={!usbSafety || usbSafety.riskLevel === 'safe'}
+      />
 
       {/* Hardware feasibility & Android compatibility strip */}
       <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-5 grid sm:grid-cols-3 gap-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E7EDE8] dark:divide-[#1A221D]">

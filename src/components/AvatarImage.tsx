@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface AvatarImageProps {
   src?: string;
@@ -16,6 +16,10 @@ export function AvatarImage({
   roundedClass = 'rounded-2xl',
 }: AvatarImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   const initials = name
     .split(/\s+/)

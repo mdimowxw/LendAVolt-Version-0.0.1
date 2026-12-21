@@ -19,18 +19,20 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import { auth, appleProvider, googleProvider } from '../lib/firebase';
+import { auth, googleProvider } from '../lib/firebase';
 import { ONBOARDING_HERO_IMAGE } from '../data/communityHosts';
 import { parseFirestoreErrorMessage } from '../lib/validation';
 
 interface OnboardingAuthProps {
   currentUser: User | null;
+  initialNotice?: string;
   onEmailVerified: () => void;
   onTosAccepted: () => void;
 }
 
 export function OnboardingAuth({
   currentUser,
+  initialNotice = '',
   onEmailVerified,
   onTosAccepted,
 }: OnboardingAuthProps) {
@@ -41,7 +43,7 @@ export function OnboardingAuth({
   const [tosChecked, setTosChecked] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [infoMsg, setInfoMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState(initialNotice);
   const [heroError, setHeroError] = useState(false);
 
   const handleGoogleSignIn = async () => {
@@ -57,29 +59,6 @@ export function OnboardingAuth({
       onTosAccepted();
     } catch (err) {
       setErrorMsg(parseFirestoreErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAppleSignIn = async () => {
-    if (!tosChecked) {
-      setErrorMsg('Please accept the Terms of Service and Privacy Policy to continue.');
-      return;
-    }
-    setLoading(true);
-    setErrorMsg('');
-    setInfoMsg('');
-    try {
-      await signInWithPopup(auth, appleProvider);
-      onTosAccepted();
-    } catch (err) {
-      const msg = parseFirestoreErrorMessage(err);
-      setErrorMsg(
-        msg.includes('Firebase Console')
-          ? 'Apple Sign-In requires enabling the Apple provider in Firebase Console. Use Google Sign-In on Android.'
-          : msg,
-      );
     } finally {
       setLoading(false);
     }
@@ -299,14 +278,6 @@ export function OnboardingAuth({
               >
                 Continue with Google
                 <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleAppleSignIn}
-                disabled={loading}
-                className="w-full min-h-[48px] px-4 rounded-xl bg-white dark:bg-[#121814] border border-[#D4DDD6] dark:border-[#232D26] text-[#0E1511] dark:text-[#ECF1ED] font-medium text-sm hover:bg-[#EEF2EF] dark:hover:bg-[#19211C] transition-colors cursor-pointer disabled:opacity-60"
-              >
-                Continue with Apple
               </button>
               <div className="pt-2 flex items-center gap-3">
                 <div className="h-px flex-1 bg-[#DCE3DD] dark:bg-[#1E2721]" />

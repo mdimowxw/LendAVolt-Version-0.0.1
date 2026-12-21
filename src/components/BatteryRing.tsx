@@ -23,7 +23,7 @@ export function BatteryRing({
   const markerY = 80 + radius * Math.sin(rad);
 
   const ringColor =
-    clamped <= 15 ? '#EF4444' : clamped <= 30 ? '#F59E0B' : '#22C55E';
+    clamped <= 15 ? '#EF4444' : clamped <= 30 ? '#F59E0B' : 'var(--accent-primary, #22C55E)';
 
   return (
     <div className="relative w-40 h-40 shrink-0 select-none">

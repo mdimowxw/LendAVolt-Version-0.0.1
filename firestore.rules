@@ -36,6 +36,15 @@ service cloud.firestore {
       return val == null || (val is string && val.size() <= maxLen);
     }
 
+    function isOptionalPhotoUrl(val) {
+      return val == null || val == '' || (
+        val is string && (
+          (val.size() <= 500 && val.matches('^(https?://|/src/|/assets/).*')) ||
+          (val.size() <= 40000 && val.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$'))
+        )
+      );
+    }
+
     function isNumberInRange(val, minVal, maxVal) {
       return (val is int || val is float) && val >= minVal && val <= maxVal;
     }
@@ -67,7 +76,7 @@ service cloud.firestore {
       isNonEmptyString(data.displayName, 1, 60) &&
       isNonEmptyString(data.username, 2, 32) &&
       data.username.matches('^[a-zA-Z0-9_\\.]+$') &&
-      (!('photoUrl' in data) || isOptionalString(data.photoUrl, 500)) &&
+      (!('photoUrl' in data) || isOptionalPhotoUrl(data.photoUrl)) &&
       (!('bio' in data) || isOptionalString(data.bio, 220)) &&
       (!('deviceModel' in data) || isOptionalString(data.deviceModel, 80)) &&
       data.osPlatform in ['android', 'ios'] &&
@@ -130,12 +139,12 @@ service cloud.firestore {
       ]) &&
       isValidId(data.requesterId) &&
       isNonEmptyString(data.requesterName, 1, 60) &&
-      (!('requesterPhoto' in data) || isOptionalString(data.requesterPhoto, 500)) &&
+      (!('requesterPhoto' in data) || isOptionalPhotoUrl(data.requesterPhoto)) &&
       isNonEmptyString(data.requesterDevice, 1, 80) &&
       isNumberInRange(data.requesterBatteryPct, 0, 100) &&
       isValidId(data.providerId) &&
       isNonEmptyString(data.providerName, 1, 60) &&
-      (!('providerPhoto' in data) || isOptionalString(data.providerPhoto, 500)) &&
+      (!('providerPhoto' in data) || isOptionalPhotoUrl(data.providerPhoto)) &&
       isNonEmptyString(data.providerDevice, 1, 80) &&
       isNumberInRange(data.providerBatteryPct, 0, 100) &&
       data.method in ['wireless', 'wired'] &&
@@ -264,7 +273,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isValidId(userId) && isSignedIn() && userId == request.auth.uid;
     }
 
     // --- 2. Private User PII & Privacy Preferences ---
@@ -291,7 +300,7 @@ service cloud.firestore {
           'email', 'tosAccepted', 'locationSharingEnabled', 'updatedAt'
         ]);
 
-      allow delete: if false;
+      allow delete: if isValidId(userId) && isSignedIn() && userId == request.auth.uid;
     }
 
     // --- 3. Battery-Sharing Requests ---

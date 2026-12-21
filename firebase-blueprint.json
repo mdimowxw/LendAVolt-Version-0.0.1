@@ -23,7 +23,8 @@
         },
         "photoUrl": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 40000,
+          "description": "Optional HTTPS/relative image URL (<=500 chars) or compact resized JPEG/WebP/PNG base64 data URL (<=40000 chars)."
         },
         "bio": {
           "type": "string",
@@ -188,7 +189,8 @@
         },
         "requesterPhoto": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 40000,
+          "description": "Optional HTTPS/relative image URL (<=500 chars) or compact resized JPEG/WebP/PNG base64 data URL (<=40000 chars)."
         },
         "requesterDevice": {
           "type": "string",
@@ -209,7 +211,8 @@
         },
         "providerPhoto": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 40000,
+          "description": "Optional HTTPS/relative image URL (<=500 chars) or compact resized JPEG/WebP/PNG base64 data URL (<=40000 chars)."
         },
         "providerDevice": {
           "type": "string",

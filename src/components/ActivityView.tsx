@@ -1,4 +1,4 @@
-import { Cable, ChevronRight, Wifi } from 'lucide-react';
+import { Cable, ChevronRight, Star, Wifi } from 'lucide-react';
 import { formatRelativeTime } from '../lib/validation';
 import type { PowerSession } from '../types/models';
 
@@ -72,11 +72,18 @@ export function ActivityView({
                             ? 'Issue reported'
                             : 'Completed'}{' '}
                       · +{deltaPct}% transferred · {formatRelativeTime(sess.updatedAt || sess.startedAt)}
-                      {sess.status !== 'active' && !isReviewed ? ' · Leave review' : ''}
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-[#809286] shrink-0" />
+                <div className="flex items-center gap-2 shrink-0">
+                  {sess.status !== 'active' && !isReviewed && (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      Rate
+                    </span>
+                  )}
+                  <ChevronRight className="w-4 h-4 text-[#809286]" />
+                </div>
               </button>
             );
           })}
