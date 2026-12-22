@@ -20,6 +20,11 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import {
+  hasNativeGoogleAuthPlugin,
+  isCapacitorNative,
+  signInWithNativeGoogle,
+} from '../lib/nativeGoogleAuth';
 import { ONBOARDING_HERO_IMAGE } from '../data/communityHosts';
 import { parseFirestoreErrorMessage } from '../lib/validation';
 
@@ -51,13 +56,10 @@ export function OnboardingAuth({
       setErrorMsg('Please accept the Terms of Service and Privacy Policy to continue.');
       return;
     }
-    const isNativeApk = Boolean(
-      (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } })
-        .Capacitor?.isNativePlatform?.(),
-    );
-    if (isNativeApk) {
+    const isNativeApk = isCapacitorNative();
+    if (isNativeApk && !hasNativeGoogleAuthPlugin()) {
       setErrorMsg(
-        'Google Sign-In popups are blocked inside Android APKs. Please use Email Sign In / Sign Up right now (native Google Sign-In requires adding the Capacitor Firebase Auth plugin and your SHA-1 fingerprint).',
+        'To enable Google Sign-In inside the Android APK, install @capacitor-firebase/authentication, add your SHA-1 & google-services.json in Firebase, and rebuild. Email Sign In / Sign Up works right now.',
       );
       return;
     }
@@ -65,7 +67,11 @@ export function OnboardingAuth({
     setErrorMsg('');
     setInfoMsg('');
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (isNativeApk) {
+        await signInWithNativeGoogle();
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
       onTosAccepted();
     } catch (err) {
       setErrorMsg(parseFirestoreErrorMessage(err));

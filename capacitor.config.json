@@ -10,6 +10,10 @@
       "overlaysWebView": false,
       "backgroundColor": "#070A08",
       "style": "DARK"
+    },
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": ["google.com"]
     }
   }
 }

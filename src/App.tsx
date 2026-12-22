@@ -55,6 +55,7 @@ import {
   type HardwareBatteryInfo,
   type UsbSafetyStatus,
 } from './lib/nativeBattery';
+import { signOutNativeGoogleIfPresent } from './lib/nativeGoogleAuth';
 import {
   auth,
   db,
@@ -1083,7 +1084,10 @@ export default function App() {
                 onChangeAccent={setAccentScheme}
                 onSaveProfile={handleUpdateProfile}
                 onSavePrivate={handleUpdatePrivate}
-                onSignOut={() => signOut(auth)}
+                onSignOut={async () => {
+                  await signOutNativeGoogleIfPresent();
+                  await signOut(auth);
+                }}
                 onDeleteAccount={handleDeleteAccount}
                 userEmail={user.email}
                 hasPasswordProvider={user.providerData.some((p) => p.providerId === 'password')}
