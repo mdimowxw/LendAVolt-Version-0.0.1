@@ -1,4 +1,5 @@
-import { BatteryCharging, ShieldCheck, Users, X } from 'lucide-react';
+import { ShieldCheck, Users, X } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 interface AboutAppModalProps {
   onClose: () => void;
@@ -20,9 +21,7 @@ export function AboutAppModal({ onClose }: AboutAppModalProps) {
       <div className="relative z-10 w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#0E1310] border border-[#DCE3DD] dark:border-[#1E2721] p-6 pb-safe space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-[#22C55E]/15 text-[#16A34A] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
-              <BatteryCharging className="w-5 h-5" />
-            </div>
+            <BrandLogo sizeClass="w-10 h-10" alt="LendAVolt logo" />
             <div>
               <h2 className="text-lg font-bold text-[#0E1511] dark:text-[#ECF1ED]">
                 Why LendAVolt was made

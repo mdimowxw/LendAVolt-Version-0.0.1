@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Battery,
   Cable,
@@ -6,12 +6,15 @@ import {
   List,
   MapPin,
   Plug,
+  Search,
   Star,
   Wifi,
+  X,
 } from 'lucide-react';
 import { AvatarImage } from './AvatarImage';
 import { NearbyMap } from './NearbyMap';
-import { getGearShortLabel, sanitizeGearList } from '../lib/gear';
+import { getGearLabel, getGearShortLabel, sanitizeGearList } from '../lib/gear';
+import { useI18n } from '../lib/I18nContext';
 import type { MemberProfile } from '../types/models';
 
 type SortMode = 'closest' | 'trust' | 'battery';
@@ -24,6 +27,9 @@ interface NearbyViewProps {
   locationNotice: string;
   isDark: boolean;
   quotaExceeded: boolean;
+  sosResetSignal?: number;
+  favoriteIds?: string[];
+  onToggleFavorite?: (uid: string) => void;
   onRequestLocation: () => void;
   onSelectMember: (member: MemberProfile) => void;
 }
@@ -35,17 +41,42 @@ export function NearbyView({
   locationNotice,
   isDark,
   quotaExceeded,
+  sosResetSignal = 0,
+  favoriteIds = [],
+  onToggleFavorite,
   onRequestLocation,
   onSelectMember,
 }: NearbyViewProps) {
+  const { t } = useI18n();
   const [availableOnly, setAvailableOnly] = useState(true);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hideSamples, setHideSamples] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('closest');
   const [methodFilter, setMethodFilter] = useState<MethodFilter>('all');
   const [mobileView, setMobileView] = useState<'list' | 'map'>('map');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (sosResetSignal > 0) {
+      setAvailableOnly(true);
+      setFavoritesOnly(false);
+      setSortMode('closest');
+      setMethodFilter('all');
+      setSearchQuery('');
+      setHideSamples(false);
+    }
+  }, [sosResetSignal]);
+
   const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     let items = [...members];
+    if (favoritesOnly) {
+      items = items.filter((m) => favoriteIds.includes(m.uid));
+    }
+    if (hideSamples) {
+      items = items.filter((m) => !m.isSampleHost);
+    }
     if (availableOnly) {
       items = items.filter((m) => m.availableForSharing);
     }
@@ -55,6 +86,26 @@ export function NearbyView({
       items = items.filter((m) => m.supportsReverseWireless);
     } else if (methodFilter === 'wired') {
       items = items.filter((m) => m.supportsUsbCPd);
+    }
+    if (q) {
+      items = items.filter((m) => {
+        const gearText = sanitizeGearList(m.offeredGear)
+          .map((g) => `${getGearLabel(g)} ${getGearShortLabel(g)}`)
+          .join(' ');
+        const haystack = [
+          m.displayName,
+          m.username,
+          m.deviceModel || '',
+          m.bio || '',
+          m.approxAreaLabel || '',
+          m.supportsReverseWireless ? 'wireless qi reverse' : '',
+          m.supportsUsbCPd ? 'usb usb-c wired cable pd' : '',
+          gearText,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(q);
+      });
     }
     if (sortMode === 'closest') {
       items.sort((a, b) => (a.distanceMiles ?? 99) - (b.distanceMiles ?? 99));
@@ -68,7 +119,7 @@ export function NearbyView({
       );
     }
     return items;
-  }, [members, availableOnly, methodFilter, sortMode]);
+  }, [members, favoritesOnly, favoriteIds, hideSamples, availableOnly, methodFilter, searchQuery, sortMode]);
 
   const handleSelect = (member: MemberProfile) => {
     setSelectedId(member.uid);
@@ -81,7 +132,7 @@ export function NearbyView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">
-            Nearby helpers
+            {t.nearbyHelpers}
           </h1>
           <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] mt-0.5">
             {filtered.length} registered or preview {filtered.length === 1 ? 'member' : 'members'} sharing approximate areas
@@ -100,7 +151,7 @@ export function NearbyView({
             }`}
           >
             <MapPin className="w-3.5 h-3.5" />
-            Map
+            {t.mapTab}
           </button>
           <button
             type="button"
@@ -112,9 +163,32 @@ export function NearbyView({
             }`}
           >
             <List className="w-3.5 h-3.5" />
-            List
+            {t.listTab}
           </button>
         </div>
+      </div>
+
+      {/* Search bar */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-[#6B7D71] dark:text-[#7E9084] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t.searchPlaceholder}
+          aria-label="Search nearby helpers"
+          className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-white dark:bg-[#111713] border border-[#D4DDD6] dark:border-[#222C25] text-sm text-[#0E1511] dark:text-[#ECF1ED] placeholder:text-[#7C8E82] focus:outline-none focus:border-[#22C55E]"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="Clear search"
+            className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[#6B7D71] dark:text-[#8E9F93] hover:bg-[#EDF2EE] dark:hover:bg-[#1B241E] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Filters toolbar */}
@@ -128,7 +202,37 @@ export function NearbyView({
               : 'bg-white dark:bg-[#111713] border-[#D4DDD6] dark:border-[#222C25] text-[#4C5E52] dark:text-[#9AA99E]'
           }`}
         >
-          Available only
+          {t.availableOnly}
+        </button>
+
+        {onToggleFavorite && (
+          <button
+            type="button"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((v) => !v)}
+            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              favoritesOnly
+                ? 'bg-amber-400 border-amber-400 text-[#1F1302] font-semibold'
+                : 'bg-white dark:bg-[#111713] border-[#D4DDD6] dark:border-[#222C25] text-[#4C5E52] dark:text-[#9AA99E]'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-[#1F1302]' : ''}`} />
+            {t.favoritesOnly}
+            {favoriteIds.length > 0 ? ` (${favoriteIds.length})` : ''}
+          </button>
+        )}
+
+        <button
+          type="button"
+          aria-pressed={hideSamples}
+          onClick={() => setHideSamples((v) => !v)}
+          className={`min-h-[40px] px-3.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            hideSamples
+              ? 'bg-[#22C55E] border-[#22C55E] text-[#051B0C] font-semibold'
+              : 'bg-white dark:bg-[#111713] border-[#D4DDD6] dark:border-[#222C25] text-[#4C5E52] dark:text-[#9AA99E]'
+          }`}
+        >
+          {hideSamples ? t.realMembersOnly : t.hidePreviewHosts}
         </button>
 
         <div className="flex items-center gap-1 p-1 rounded-xl bg-[#E8EEE9] dark:bg-[#141B17]">
@@ -143,7 +247,7 @@ export function NearbyView({
                   : 'text-[#5A6B60] dark:text-[#8E9F93]'
               }`}
             >
-              {m === 'all' ? 'All options' : m === 'gear' ? 'Gear / Bank' : m === 'wireless' ? 'Wireless' : 'USB-C'}
+              {m === 'all' ? t.allOptions : m === 'gear' ? 'Gear / Bank' : m === 'wireless' ? 'Wireless' : 'USB-C'}
             </button>
           ))}
         </div>
@@ -154,9 +258,9 @@ export function NearbyView({
           onChange={(e) => setSortMode(e.target.value as SortMode)}
           className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#111713] border border-[#D4DDD6] dark:border-[#222C25] text-xs font-medium text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none focus:border-[#22C55E]"
         >
-          <option value="closest">Closest first</option>
-          <option value="trust">Highest trust</option>
-          <option value="battery">Most spare charge</option>
+          <option value="closest">{t.closestFirst}</option>
+          <option value="trust">{t.highestTrust}</option>
+          <option value="battery">{t.mostSpareCharge}</option>
         </select>
       </div>
 
@@ -189,23 +293,55 @@ export function NearbyView({
           }`}
         >
           {filtered.length === 0 ? (
-            <div className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-8 text-center space-y-2">
+            <div className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-8 text-center space-y-3">
               <p className="text-sm font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
                 No matching helpers right now
               </p>
               <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">
-                Try switching the charging option filter to &ldquo;All options&rdquo;.
+                {hideSamples
+                  ? 'No other real members are available nearby right now. You can turn preview hosts back on to explore how LendAVolt works.'
+                  : 'Try clearing your search or switching the charging option filter to "All options".'}
               </p>
+              {(hideSamples || searchQuery) && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {hideSamples && (
+                    <button
+                      type="button"
+                      onClick={() => setHideSamples(false)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#22C55E] text-[#051B0C] text-xs font-semibold cursor-pointer"
+                    >
+                      Show preview hosts
+                    </button>
+                  )}
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="min-h-[38px] px-3.5 rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-xs font-medium text-[#0E1511] dark:text-[#ECF1ED] cursor-pointer"
+                    >
+                      Clear search
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             filtered.map((member) => {
               const spare = Math.max(0, member.currentBatteryPct - member.shareUntilPct);
               const isSelected = selectedId === member.uid;
+              const isFav = favoriteIds.includes(member.uid);
               return (
-                <button
+                <div
                   key={member.uid}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleSelect(member)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelect(member);
+                    }
+                  }}
                   className={`w-full text-left rounded-2xl p-4 border transition-colors cursor-pointer flex items-center gap-3.5 ${
                     isSelected
                       ? 'bg-[#EAF6EE] dark:bg-[#132218] border-[#22C55E]'
@@ -221,10 +357,32 @@ export function NearbyView({
                           <CheckCircle2 className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
                         )}
                       </span>
-                      <span className="text-xs font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80] inline-flex items-center gap-1 shrink-0">
-                        <Battery className="w-3.5 h-3.5" />
-                        {member.showBatteryPct ? `${spare}% spare` : 'Ask'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-xs font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80] inline-flex items-center gap-1">
+                          <Battery className="w-3.5 h-3.5" />
+                          {member.showBatteryPct ? `${spare}% spare` : 'Ask'}
+                        </span>
+                        {onToggleFavorite && (
+                          <button
+                            type="button"
+                            aria-label={isFav ? `Remove ${member.displayName} from favorites` : `Save ${member.displayName} to favorites`}
+                            aria-pressed={isFav}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFavorite(member.uid);
+                            }}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-[#EDF2EE] dark:hover:bg-[#1B251F] cursor-pointer"
+                          >
+                            <Star
+                              className={`w-4 h-4 ${
+                                isFav
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-[#809286]'
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="text-xs text-[#5A6B60] dark:text-[#8E9F93] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -267,7 +425,7 @@ export function NearbyView({
                       {member.isSampleHost && <span>Sample host</span>}
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })
           )}

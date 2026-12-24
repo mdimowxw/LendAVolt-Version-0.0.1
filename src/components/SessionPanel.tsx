@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   addDoc,
   collection,
@@ -10,18 +10,33 @@ import {
 } from 'firebase/firestore';
 import {
   AlertTriangle,
+  Ban,
   Cable,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Flame,
+  HeartPulse,
   MessageSquare,
+  Navigation,
   Send,
+  ShieldCheck,
   Star,
   StopCircle,
+  Timer,
   Wifi,
   X,
+  Zap,
 } from 'lucide-react';
+import { getOverheatLevel, playAlertTone } from '../lib/alerts';
+import { useI18n } from '../lib/I18nContext';
+import { buildMapsDirectionsUrl, getMeetupMatchCode } from '../lib/prefs';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { MEETUP_GUIDE_IMAGE } from '../data/communityHosts';
+import { estimateChargeEta } from '../lib/badges';
 import type { UsbSafetyStatus } from '../lib/nativeBattery';
+import { QUICK_CHAT_REPLIES, REPORT_REASONS } from '../lib/safety';
 import { formatRelativeTime, sanitizeText, VALIDATION_LIMITS } from '../lib/validation';
 import type { ChatNote, PowerSession } from '../types/models';
 import { UsbSafetyCard } from './UsbSafetyCard';
@@ -30,8 +45,12 @@ interface SessionPanelProps {
   session: PowerSession;
   currentUid: string;
   currentName: string;
+  batteryTempC?: number;
+  partnerApproxCoords?: { lat: number; lng: number } | null;
+  providerCapacityMah?: number;
   usbSafety?: UsbSafetyStatus | null;
   onRefreshUsbSafety?: () => Promise<void>;
+  onBlockUser?: (targetUid: string, displayName: string) => Promise<void>;
   onClose: () => void;
   onUpdateProgress: (session: PowerSession, providerPct: number, requesterPct: number) => Promise<void>;
   onEndSession: (session: PowerSession, reason: 'completed' | 'stopped_threshold') => Promise<void>;
@@ -44,8 +63,12 @@ export function SessionPanel({
   session,
   currentUid,
   currentName,
+  batteryTempC,
+  partnerApproxCoords = null,
+  providerCapacityMah = 4500,
   usbSafety = null,
   onRefreshUsbSafety,
+  onBlockUser,
   onClose,
   onUpdateProgress,
   onEndSession,
@@ -53,11 +76,15 @@ export function SessionPanel({
   onSubmitReview,
   alreadyReviewed,
 }: SessionPanelProps) {
+  const { t } = useI18n();
   const [messages, setMessages] = useState<ChatNote[]>([]);
   const [msgText, setMsgText] = useState('');
   const [sending, setSending] = useState(false);
+  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
   const [issueText, setIssueText] = useState('');
   const [showReport, setShowReport] = useState(false);
+  const [showCareTips, setShowCareTips] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [rating, setRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -66,10 +93,58 @@ export function SessionPanel({
 
   const isActive = session.status === 'active';
   const hitThreshold = session.currentProviderPct <= session.minPreservePct;
+  const overheatLevel = getOverheatLevel(batteryTempC);
+  const partnerUid = session.requesterId === currentUid ? session.providerId : session.requesterId;
   const partnerName =
     session.requesterId === currentUid ? session.providerName : session.requesterName;
+  const remainingToGive = Math.max(0, session.currentProviderPct - session.minPreservePct);
+  const etaInfo = estimateChargeEta(
+    Math.max(5, Math.min(remainingToGive || 15, 25)),
+    session.method,
+    session.targetSpeed,
+  );
+  const matchCode = getMeetupMatchCode(session.id);
+  const mapsUrl = buildMapsDirectionsUrl(partnerApproxCoords, session.meetupSpot);
+  const pctTransferred = Math.max(
+    0,
+    session.currentRequesterPct - session.startRequesterPct,
+    session.startProviderPct - session.currentProviderPct,
+  );
+  const estMahDelivered = Math.round(
+    (pctTransferred / 100) * Math.min(Math.max(providerCapacityMah, 1500), 6000),
+  );
+  const elapsedLabel = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
+    elapsedSec % 60,
+  ).padStart(2, '0')}`;
 
   useEffect(() => {
+    if (!isActive) return;
+    const rawStart = session.startedAt as
+      | { toMillis?: () => number; seconds?: number }
+      | number
+      | undefined;
+    let startMs = Date.now();
+    if (typeof rawStart === 'number') {
+      startMs = rawStart;
+    } else if (rawStart && typeof rawStart.toMillis === 'function') {
+      startMs = rawStart.toMillis();
+    } else if (rawStart && typeof rawStart.seconds === 'number') {
+      startMs = rawStart.seconds * 1000;
+    }
+    const tick = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [isActive, session.startedAt]);
+
+  const msgLoadedRef = useRef(false);
+  const prevMsgCountRef = useRef(0);
+
+  useEffect(() => {
+    msgLoadedRef.current = false;
+    prevMsgCountRef.current = 0;
     const path = `sessions/${session.id}/messages`;
     const q = query(
       collection(db, path),
@@ -83,6 +158,14 @@ export function SessionPanel({
           id: docSnap.id,
           ...(docSnap.data() as Omit<ChatNote, 'id'>),
         }));
+        if (msgLoadedRef.current && list.length > prevMsgCountRef.current) {
+          const newest = list[list.length - 1];
+          if (newest && newest.senderId !== currentUid) {
+            playAlertTone('message');
+          }
+        }
+        msgLoadedRef.current = true;
+        prevMsgCountRef.current = list.length;
         setMessages(list);
       },
       (err) => {
@@ -90,11 +173,10 @@ export function SessionPanel({
       },
     );
     return unsub;
-  }, [session.id]);
+  }, [session.id, currentUid]);
 
-  const handleSendMessage = async (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = sanitizeText(msgText, VALIDATION_LIMITS.messageMax);
+  const sendMessageText = async (rawText: string) => {
+    const cleaned = sanitizeText(rawText, VALIDATION_LIMITS.messageMax);
     if (!cleaned) return;
     setSending(true);
     setActionError('');
@@ -115,6 +197,11 @@ export function SessionPanel({
     }
   };
 
+  const handleSendMessage = async (e: FormEvent) => {
+    e.preventDefault();
+    await sendMessageText(msgText);
+  };
+
   const handleStepCharge = async () => {
     const nextProvider = Math.max(0, session.currentProviderPct - 5);
     const nextRequester = Math.min(100, session.currentRequesterPct + 5);
@@ -128,8 +215,8 @@ export function SessionPanel({
 
   const handleReportSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = sanitizeText(issueText, VALIDATION_LIMITS.issueMax);
-    if (!cleaned) return;
+    const combined = `[${reportReason}] ${issueText.trim() || 'Safety issue reported during session.'}`;
+    const cleaned = sanitizeText(combined, VALIDATION_LIMITS.issueMax);
     try {
       await onReportIssue(session, cleaned);
       setShowReport(false);
@@ -191,6 +278,27 @@ export function SessionPanel({
         <div className="flex-1 overflow-y-auto grid lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#E3EAE4] dark:divide-[#1A221D]">
           {/* Left column: Charge monitor & connection instructions */}
           <div className="p-5 space-y-5">
+            {overheatLevel !== 'none' && batteryTempC !== undefined && isActive && (
+              <div
+                role="alert"
+                className={`rounded-2xl p-3.5 flex items-start gap-2.5 text-xs border ${
+                  overheatLevel === 'critical'
+                    ? 'bg-red-500/15 border-red-500/40 text-red-900 dark:text-red-200'
+                    : 'bg-amber-500/15 border-amber-500/35 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <Flame className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    {overheatLevel === 'critical' ? 'Battery overheating' : 'Battery getting warm'} ({batteryTempC.toFixed(1)}°C)
+                  </p>
+                  <p>
+                    Disconnect the cable or stop Battery Share for a few minutes so both phones can cool down safely.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {hitThreshold && isActive && (
               <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -235,6 +343,95 @@ export function SessionPanel({
                 </p>
               </div>
             </div>
+
+            {isActive && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-[#F2F6F3] dark:bg-[#141B17] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[#54665A] dark:text-[#92A397]">
+                      <Timer className="w-3.5 h-3.5 text-[#22C55E]" />
+                      {t.elapsedTime}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                      {elapsedLabel}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-[#F2F6F3] dark:bg-[#141B17] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-[#54665A] dark:text-[#92A397]">
+                      <Zap className="w-3.5 h-3.5 text-[#22C55E]" />
+                      {t.estDelivered}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80]">
+                      ~{estMahDelivered} mAh
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-[#F2F6F3] dark:bg-[#141B17] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-[#54665A] dark:text-[#92A397]">
+                    <Clock className="w-3.5 h-3.5 text-[#22C55E]" />
+                    Live ETA ({etaInfo.rateLabel})
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                    {hitThreshold ? 'Limit reached' : etaInfo.etaLabel}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl bg-[#EAF5EE] dark:bg-[#112117] border border-[#22C55E]/30 px-3.5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-[#166534] dark:text-[#86EFAC] inline-flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      {t.meetupMatchCode}
+                    </p>
+                    <p className="text-xl font-bold font-mono tracking-widest tabular-nums text-[#0E1511] dark:text-[#ECF1ED] mt-0.5">
+                      {matchCode}
+                    </p>
+                    <p className="text-[10px] text-[#4C5E52] dark:text-[#92A397]">
+                      Confirm this same code in person before plugging in
+                    </p>
+                  </div>
+                  {mapsUrl && (
+                    <a
+                      href={mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#22C55E] hover:bg-[#1EA850] text-[#051B0C] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      {t.mapsBtn}
+                    </a>
+                  )}
+                </div>
+
+                {/* Collapsible battery health care tips */}
+                <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#1E2721] bg-[#F6F8F6] dark:bg-[#121814] overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={showCareTips}
+                    onClick={() => setShowCareTips((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <HeartPulse className="w-3.5 h-3.5 text-[#22C55E]" />
+                      {t.batteryCareTitle}
+                    </span>
+                    {showCareTips ? (
+                      <ChevronUp className="w-4 h-4 text-[#5A6B60]" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#5A6B60]" />
+                    )}
+                  </button>
+                  {showCareTips && (
+                    <ul className="px-4 pb-3 pt-1 space-y-1 text-[11px] text-[#54665A] dark:text-[#96A89C] list-disc list-inside leading-relaxed">
+                      <li>Remove thick phone cases during wireless sharing to reduce heat buildup.</li>
+                      <li>Avoid draining the lending phone below 20% to protect long-term battery health.</li>
+                      <li>Keep both screens off and avoid heavy gaming while charging.</li>
+                      <li>Unplug immediately if either device feels uncomfortably hot.</li>
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Connection guide photo */}
             <div className="rounded-2xl overflow-hidden border border-[#DCE3DD] dark:border-[#1E2721]">
@@ -288,34 +485,63 @@ export function SessionPanel({
                     className="min-h-[44px] rounded-xl bg-[#22C55E] text-[#051B0C] text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#1EA850] cursor-pointer"
                   >
                     <StopCircle className="w-4 h-4" />
-                    End session
+                    {t.endSession}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowReport((v) => !v)}
                     className="min-h-[44px] rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-[#5A6B60] dark:text-[#9AA99E] text-xs font-medium hover:text-red-500 hover:border-red-500/40 transition-colors cursor-pointer"
                   >
-                    Report problem
+                    {t.reportProblem}
                   </button>
                 </div>
 
                 {showReport && (
-                  <form onSubmit={handleReportSubmit} className="space-y-2 pt-2">
+                  <form onSubmit={handleReportSubmit} className="space-y-2.5 pt-2 rounded-2xl bg-[#F4F7F5] dark:bg-[#141B17] border border-red-500/25 p-3.5">
+                    <select
+                      value={reportReason}
+                      onChange={(e) => setReportReason(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl bg-white dark:bg-[#0F1411] border border-[#CFD9D1] dark:border-[#242F27] px-3 text-xs text-[#0E1511] dark:text-[#ECF1ED]"
+                    >
+                      {REPORT_REASONS.map((reason) => (
+                        <option key={reason} value={reason}>
+                          {reason}
+                        </option>
+                      ))}
+                    </select>
                     <textarea
                       rows={2}
-                      required
-                      maxLength={VALIDATION_LIMITS.issueMax}
+                      maxLength={VALIDATION_LIMITS.issueMax - 50}
                       value={issueText}
                       onChange={(e) => setIssueText(e.target.value)}
-                      placeholder="Describe the hardware or safety issue..."
-                      className="w-full rounded-xl bg-white dark:bg-[#131915] border border-red-500/30 p-3 text-xs text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none"
+                      placeholder="Optional details about what happened..."
+                      className="w-full rounded-xl bg-white dark:bg-[#0F1411] border border-red-500/30 p-3 text-xs text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none"
                     />
-                    <button
-                      type="submit"
-                      className="w-full min-h-[40px] rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
-                    >
-                      Submit issue &amp; stop session
-                    </button>
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        className="flex-1 min-h-[40px] rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                      >
+                        Submit &amp; stop session
+                      </button>
+                      {onBlockUser && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await onBlockUser(partnerUid, partnerName);
+                              onClose();
+                            } catch (err) {
+                              setActionError(err instanceof Error ? err.message : 'Unable to block user.');
+                            }
+                          }}
+                          className="min-h-[40px] px-3 rounded-xl border border-red-500/40 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          Block
+                        </button>
+                      )}
+                    </div>
                   </form>
                 )}
               </div>
@@ -376,7 +602,7 @@ export function SessionPanel({
           <div className="flex flex-col min-h-[340px] max-h-[520px] lg:max-h-none">
             <div className="px-5 py-3 border-b border-[#E3EAE4] dark:border-[#1A221D] flex items-center gap-2 text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
               <MessageSquare className="w-4 h-4 text-[#22C55E]" />
-              Meetup messages
+              {t.meetupMessages}
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-3">
@@ -410,6 +636,21 @@ export function SessionPanel({
               )}
             </div>
 
+            {/* Quick-tap meetup replies */}
+            <div className="px-3.5 py-2 border-t border-[#E3EAE4] dark:border-[#1A221D] flex items-center gap-1.5 overflow-x-auto">
+              {QUICK_CHAT_REPLIES.map((reply) => (
+                <button
+                  key={reply}
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void sendMessageText(reply)}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#EDF2EE] dark:bg-[#151D18] text-[11px] font-medium text-[#3C4D42] dark:text-[#A4B3A9] border border-[#DCE3DD] dark:border-[#222C25] hover:border-[#22C55E] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {reply}
+                </button>
+              ))}
+            </div>
+
             <form
               onSubmit={handleSendMessage}
               className="p-3.5 pb-safe border-t border-[#E3EAE4] dark:border-[#1A221D] flex items-center gap-2"
@@ -419,7 +660,7 @@ export function SessionPanel({
                 maxLength={VALIDATION_LIMITS.messageMax}
                 value={msgText}
                 onChange={(e) => setMsgText(e.target.value)}
-                placeholder="Write a meetup update..."
+                placeholder={t.writeUpdatePlaceholder}
                 className="flex-1 min-h-[44px] rounded-xl bg-[#F2F6F3] dark:bg-[#141B17] px-3.5 text-sm text-[#0E1511] dark:text-[#ECF1ED] placeholder:text-[#7C8E82] focus:outline-none focus:ring-1 focus:ring-[#22C55E]"
               />
               <button

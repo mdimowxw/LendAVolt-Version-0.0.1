@@ -1,8 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Ban,
   BatteryCharging,
   Cable,
   CheckCircle2,
+  Clock,
+  Flag,
+  MapPin,
   Plug,
   ShieldCheck,
   Smartphone,
@@ -10,10 +14,12 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { MemberProfile, ShareMethod, TrustFeedback } from '../types/models';
+import type { BugReportCategory, MemberProfile, ShareMethod, TrustFeedback } from '../types/models';
 import { AvatarImage } from './AvatarImage';
+import { estimateChargeEta } from '../lib/badges';
 import { getTrustLabel } from '../lib/deviceBattery';
 import { getGearLabel, sanitizeGearList } from '../lib/gear';
+import { REPORT_REASONS, SAFE_MEETUP_PRESETS } from '../lib/safety';
 import { SAMPLE_HOST_REVIEWS } from '../data/communityHosts';
 import { VALIDATION_LIMITS } from '../lib/validation';
 
@@ -21,6 +27,15 @@ interface MemberDetailSheetProps {
   member: MemberProfile;
   currentUserProfile: MemberProfile;
   reviews: TrustFeedback[];
+  isBlocked?: boolean;
+  isFavorite?: boolean;
+  onToggleFavorite?: (uid: string) => void;
+  onBlockUser?: (targetUid: string, displayName: string) => Promise<void>;
+  onReportMember?: (payload: {
+    category: BugReportCategory;
+    description: string;
+    deviceInfo: string;
+  }) => Promise<void>;
   onClose: () => void;
   onSendRequest: (payload: {
     provider: MemberProfile;
@@ -35,6 +50,11 @@ export function MemberDetailSheet({
   member,
   currentUserProfile,
   reviews,
+  isBlocked = false,
+  isFavorite = false,
+  onToggleFavorite,
+  onBlockUser,
+  onReportMember,
   onClose,
   onSendRequest,
 }: MemberDetailSheetProps) {
@@ -49,10 +69,17 @@ export function MemberDetailSheet({
   );
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
+  const [reportNote, setReportNote] = useState('');
+  const [reportSent, setReportSent] = useState(false);
+  const [blocking, setBlocking] = useState(false);
 
   const shareablePct = Math.max(0, member.currentBatteryPct - member.shareUntilPct);
   const sampleReviews = member.isSampleHost ? SAMPLE_HOST_REVIEWS[member.uid] || [] : [];
   const trustLabel = getTrustLabel(member.trustScore, member.reviewCount);
+  const deltaToTarget = Math.max(5, targetPct - currentUserProfile.currentBatteryPct);
+  const eta = estimateChargeEta(deltaToTarget, method, member.preferredSpeed);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,14 +136,31 @@ export function MemberDetailSheet({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close profile"
-            className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5A6B60] dark:text-[#8E9F93] hover:bg-[#EDF2EE] dark:hover:bg-[#19211C] cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onToggleFavorite && (
+              <button
+                type="button"
+                aria-label={isFavorite ? 'Remove from favorites' : 'Save to favorites'}
+                aria-pressed={isFavorite}
+                onClick={() => onToggleFavorite(member.uid)}
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center hover:bg-[#EDF2EE] dark:hover:bg-[#19211C] cursor-pointer"
+              >
+                <Star
+                  className={`w-5 h-5 ${
+                    isFavorite ? 'fill-amber-400 text-amber-400' : 'text-[#5A6B60] dark:text-[#8E9F93]'
+                  }`}
+                />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close profile"
+              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5A6B60] dark:text-[#8E9F93] hover:bg-[#EDF2EE] dark:hover:bg-[#19211C] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 pb-safe space-y-6 flex-1">
@@ -252,6 +296,37 @@ export function MemberDetailSheet({
               </label>
             </div>
 
+            <div className="rounded-xl bg-[#F2F6F3] dark:bg-[#141B17] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[#54665A] dark:text-[#92A397]">
+                <Clock className="w-3.5 h-3.5 text-[#22C55E]" />
+                Estimated +{deltaToTarget}% ({method === 'wireless' ? 'wireless' : 'USB-C'})
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-[#0E1511] dark:text-[#ECF1ED]">
+                {eta.etaLabel}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium text-[#54665A] dark:text-[#92A397] inline-flex items-center gap-1">
+                <MapPin className="w-3 h-3 text-[#22C55E]" />
+                Preset safe meetup spots
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {SAFE_MEETUP_PRESETS.map((spot) => (
+                  <button
+                    key={spot}
+                    type="button"
+                    onClick={() =>
+                      setMeetupNote(`Hi! Could we meet near the ${spot.toLowerCase()} for a quick battery top-up?`)
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-[#EDF2EE] dark:bg-[#151D18] text-[11px] font-medium text-[#3C4D42] dark:text-[#A4B3A9] border border-[#DCE3DD] dark:border-[#222C25] hover:border-[#22C55E] transition-colors cursor-pointer"
+                  >
+                    {spot}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <label className="block space-y-1 text-xs text-[#54665A] dark:text-[#92A397]">
               <span>Safe meetup note</span>
               <textarea
@@ -332,6 +407,101 @@ export function MemberDetailSheet({
               </div>
             )}
           </div>
+          {/* Safety actions: Report & Block */}
+          {(onBlockUser || onReportMember) && (
+            <div className="pt-3 border-t border-[#E3EAE4] dark:border-[#1A221D] space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {onReportMember && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportSent(false);
+                      setShowReportForm((v) => !v);
+                    }}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-xs font-medium text-[#526458] dark:text-[#9AA99E] hover:text-amber-600 hover:border-amber-500/40 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    Report member
+                  </button>
+                )}
+                {onBlockUser && (
+                  <button
+                    type="button"
+                    disabled={blocking || isBlocked}
+                    onClick={async () => {
+                      setBlocking(true);
+                      try {
+                        await onBlockUser(member.uid, member.displayName);
+                        onClose();
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Unable to block user.');
+                      } finally {
+                        setBlocking(false);
+                      }
+                    }}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-red-500/30 bg-red-500/5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-600 hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {isBlocked ? 'Blocked' : blocking ? 'Blocking...' : 'Block user'}
+                  </button>
+                )}
+              </div>
+
+              {reportSent && (
+                <p className="text-xs text-[#166534] dark:text-[#86EFAC] bg-[#22C55E]/10 rounded-xl px-3 py-2">
+                  Report submitted. Thank you for helping keep LendAVolt safe.
+                </p>
+              )}
+
+              {showReportForm && onReportMember && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setErrorMsg('');
+                    try {
+                      await onReportMember({
+                        category: 'safety',
+                        description: `[Member: ${member.displayName} (@${member.username})] Reason: ${reportReason}. ${reportNote.trim() || 'No extra details.'}`,
+                        deviceInfo: 'Member profile report',
+                      });
+                      setShowReportForm(false);
+                      setReportNote('');
+                      setReportSent(true);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Unable to send report.');
+                    }
+                  }}
+                  className="rounded-2xl bg-[#F4F7F5] dark:bg-[#141B17] border border-[#DCE3DD] dark:border-[#222C25] p-3.5 space-y-2.5"
+                >
+                  <select
+                    value={reportReason}
+                    onChange={(e) => setReportReason(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl bg-white dark:bg-[#0F1411] border border-[#CFD9D1] dark:border-[#242F27] px-3 text-xs text-[#0E1511] dark:text-[#ECF1ED]"
+                  >
+                    {REPORT_REASONS.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                  <textarea
+                    rows={2}
+                    maxLength={400}
+                    value={reportNote}
+                    onChange={(e) => setReportNote(e.target.value)}
+                    placeholder="Optional details..."
+                    className="w-full rounded-xl bg-white dark:bg-[#0F1411] border border-[#CFD9D1] dark:border-[#242F27] p-2.5 text-xs text-[#0E1511] dark:text-[#ECF1ED] resize-none"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full min-h-[38px] rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                  >
+                    Submit safety report
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

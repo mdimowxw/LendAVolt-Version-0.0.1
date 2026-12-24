@@ -24,14 +24,15 @@ import {
   where,
 } from 'firebase/firestore';
 import {
-  BatteryCharging,
   Bell,
   Clock,
   Home,
   MapPin,
   User as UserIcon,
+  WifiOff,
 } from 'lucide-react';
 import { ActivityView } from './components/ActivityView';
+import { BrandLogo } from './components/BrandLogo';
 import { HomeView } from './components/HomeView';
 import { MemberDetailSheet } from './components/MemberDetailSheet';
 import { NearbyView } from './components/NearbyView';
@@ -39,7 +40,25 @@ import { OnboardingAuth } from './components/OnboardingAuth';
 import { ProfileView } from './components/ProfileView';
 import { RequestsView } from './components/RequestsView';
 import { SessionPanel } from './components/SessionPanel';
+import { WelcomeTourModal } from './components/WelcomeTourModal';
 import { buildSampleHosts } from './data/communityHosts';
+import {
+  getOverheatLevel,
+  loadSoundAlertsEnabled,
+  playAlertTone,
+  saveSoundAlertsEnabled,
+} from './lib/alerts';
+import { useI18n } from './lib/I18nContext';
+import {
+  formatDistanceLabel,
+  hasSeenWelcomeTour,
+  loadDistanceUnit,
+  loadFavoriteHelperIds,
+  markWelcomeTourSeen,
+  saveDistanceUnit,
+  saveFavoriteHelperIds,
+  type DistanceUnit,
+} from './lib/prefs';
 import {
   computeDistanceMiles,
   detectDeviceDefaults,
@@ -73,6 +92,7 @@ import {
 } from './lib/validation';
 import type {
   AppSection,
+  BugReportCategory,
   MemberProfile,
   PowerRequest,
   PowerSession,
@@ -92,6 +112,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: typeof Home }[] = [
 ];
 
 export default function App() {
+  const { t } = useI18n();
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [verificationTick, setVerificationTick] = useState(0);
@@ -123,6 +144,14 @@ export default function App() {
   const initialTheme = useMemo(() => loadThemePrefs(), []);
   const [isDark, setIsDark] = useState(initialTheme.isDark);
   const [accentScheme, setAccentScheme] = useState<AccentScheme>(initialTheme.accentScheme);
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState(() => loadSoundAlertsEnabled());
+  const [distanceUnit, setDistanceUnit] = useState<DistanceUnit>(() => loadDistanceUnit());
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoriteHelperIds());
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+  const [showWelcomeTour, setShowWelcomeTour] = useState(false);
+  const [sosResetSignal, setSosResetSignal] = useState(0);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [toast, setToast] = useState('');
   const [accountDeletedNotice, setAccountDeletedNotice] = useState('');
@@ -130,6 +159,9 @@ export default function App() {
   const tosAcceptedRef = useRef(true);
   const lastSyncedBatteryRef = useRef<number | null>(null);
   const batterySyncTimerRef = useRef<number | null>(null);
+  const prevPendingUidRef = useRef<string | null>(null);
+  const prevPendingCountRef = useRef<number>(0);
+  const lastOverheatLevelRef = useRef<'none' | 'warm' | 'critical'>('none');
   const mapsApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
   // Sync Tailwind v4 class-based dark theme and accent scheme on <html>
@@ -150,6 +182,43 @@ export default function App() {
     window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
+
+  // Track online/offline connectivity status
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Persist distance unit preference locally
+  useEffect(() => {
+    saveDistanceUnit(distanceUnit);
+  }, [distanceUnit]);
+
+  // Persist favorite trusted helper IDs locally on this device
+  useEffect(() => {
+    saveFavoriteHelperIds(favoriteIds);
+  }, [favoriteIds]);
+
+  const navLabels: Record<AppSection, string> = {
+    home: t.navHome,
+    nearby: t.navNearby,
+    requests: t.navRequests,
+    activity: t.navActivity,
+    profile: t.navAccount,
+  };
+
+  // Show the 3-step welcome tour once for first-time signed-in users
+  useEffect(() => {
+    if (profile && !hasSeenWelcomeTour()) {
+      setShowWelcomeTour(true);
+    }
+  }, [profile]);
 
   // Auto-dismiss brief toast notices
   useEffect(() => {
@@ -491,10 +560,17 @@ export default function App() {
     };
   }, [authReady, uid, user?.emailVerified, tokenReadyForUid]);
 
+  const blockedUserIds = useMemo(
+    () => privateSettings?.blockedUserIds || [],
+    [privateSettings?.blockedUserIds],
+  );
+
   // Combine registered members with clearly labeled sample hosts for day-one usability
   const allNearbyMembers = useMemo(() => {
     const samples = buildSampleHosts(center.lat, center.lng);
-    const combined = [...registeredMembers, ...samples];
+    const combined = [...registeredMembers, ...samples].filter(
+      (member) => !blockedUserIds.includes(member.uid),
+    );
     return combined.map((member) => {
       const memberReviews = reviews.filter((r) => r.revieweeId === member.uid);
       const computedTrust =
@@ -514,18 +590,21 @@ export default function App() {
           ? member.reviewCount
           : Math.max(member.reviewCount, memberReviews.length),
         distanceMiles: dist,
-        distanceLabel: dist < 0.2 ? 'Very close' : `${dist.toFixed(1)} mi`,
+        distanceLabel: formatDistanceLabel(dist, distanceUnit),
       };
     });
-  }, [registeredMembers, center.lat, center.lng, reviews]);
+  }, [registeredMembers, center.lat, center.lng, reviews, blockedUserIds, distanceUnit]);
 
   const allRequests = useMemo(() => {
     const merged: Record<string, PowerRequest> = {};
     for (const r of [...requestsOut, ...requestsIn]) {
+      if (r.status === 'pending' && r.providerId === uid && blockedUserIds.includes(r.requesterId)) {
+        continue;
+      }
       merged[r.id] = r;
     }
     return Object.values(merged).reverse();
-  }, [requestsOut, requestsIn]);
+  }, [requestsOut, requestsIn, uid, blockedUserIds]);
 
   const allSessions = useMemo(() => {
     const merged: Record<string, PowerSession> = {};
@@ -547,9 +626,64 @@ export default function App() {
 
   const pendingIncomingCount = useMemo(
     () =>
-      requestsIn.filter((r) => r.status === 'pending').length,
-    [requestsIn],
+      requestsIn.filter(
+        (r) => r.status === 'pending' && !blockedUserIds.includes(r.requesterId),
+      ).length,
+    [requestsIn, blockedUserIds],
   );
+
+  // Save local notification sound preference
+  useEffect(() => {
+    saveSoundAlertsEnabled(soundAlertsEnabled);
+  }, [soundAlertsEnabled]);
+
+  // Play a gentle chime when a new incoming charging request arrives (skip initial load)
+  useEffect(() => {
+    if (!uid) {
+      prevPendingUidRef.current = null;
+      prevPendingCountRef.current = 0;
+      return;
+    }
+    if (prevPendingUidRef.current !== uid) {
+      prevPendingUidRef.current = uid;
+      prevPendingCountRef.current = pendingIncomingCount;
+      return;
+    }
+    if (pendingIncomingCount > prevPendingCountRef.current) {
+      playAlertTone('request');
+      setToast('New charging request received!');
+    }
+    prevPendingCountRef.current = pendingIncomingCount;
+  }, [uid, pendingIncomingCount]);
+
+  // Play a single warning alert when battery temperature climbs into warm/critical range
+  useEffect(() => {
+    const level = getOverheatLevel(hardwareInfo?.temperatureC);
+    const prev = lastOverheatLevelRef.current;
+    if (level !== 'none' && level !== prev && !(prev === 'critical' && level === 'warm')) {
+      playAlertTone('warning');
+      setToast(
+        level === 'critical'
+          ? `Battery overheating (${hardwareInfo?.temperatureC?.toFixed(1)}°C) — pause charging!`
+          : `Battery getting warm (${hardwareInfo?.temperatureC?.toFixed(1)}°C).`,
+      );
+    }
+    lastOverheatLevelRef.current = level;
+  }, [hardwareInfo?.temperatureC]);
+
+  const handleTriggerSos = () => {
+    setSection('nearby');
+    setSosResetSignal((n) => n + 1);
+    const closestAvailable = [...allNearbyMembers]
+      .filter((m) => m.availableForSharing)
+      .sort((a, b) => (a.distanceMiles ?? 99) - (b.distanceMiles ?? 99))[0];
+    if (closestAvailable) {
+      setSelectedMember(closestAvailable);
+      setToast(`SOS: Opening closest helper (${closestAvailable.displayName}).`);
+    } else {
+      setToast('No available helpers right now. Try again shortly.');
+    }
+  };
 
   const reviewedSessionIds = useMemo(
     () => reviews.filter((r) => r.reviewerId === uid).map((r) => r.sessionId),
@@ -583,6 +717,56 @@ export default function App() {
       setPrivateSettings((prev) => (prev ? { ...prev, ...patch } : prev));
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users_private/${user.uid}`);
+    }
+  };
+
+  const handleBlockUser = async (targetUid: string, displayName: string) => {
+    if (!user || targetUid === user.uid) return;
+    const cleanId = sanitizeText(targetUid, 128);
+    if (!cleanId) return;
+    const nextList = Array.from(new Set([...blockedUserIds, cleanId])).slice(0, 200);
+    await handleUpdatePrivate({ blockedUserIds: nextList });
+    setToast(`${displayName} has been blocked.`);
+  };
+
+  const handleUnblockUser = async (targetUid: string) => {
+    if (!user) return;
+    const nextList = blockedUserIds.filter((id) => id !== targetUid);
+    await handleUpdatePrivate({ blockedUserIds: nextList });
+    setToast('Member unblocked.');
+  };
+
+  const handleToggleFavorite = (targetUid: string) => {
+    const exists = favoriteIds.includes(targetUid);
+    setFavoriteIds((prev) =>
+      prev.includes(targetUid) ? prev.filter((id) => id !== targetUid) : [...prev, targetUid],
+    );
+    setToast(exists ? 'Removed from favorites.' : 'Added to favorites.');
+  };
+
+  const handleSubmitBugReport = async (payload: {
+    category: BugReportCategory;
+    description: string;
+    deviceInfo: string;
+  }) => {
+    if (!user) return;
+    const cleanDesc = sanitizeText(payload.description, 1000);
+    if (cleanDesc.length < 5) {
+      throw new Error('Please write at least 5 characters.');
+    }
+    const reportPath = 'bug_reports';
+    try {
+      await addDoc(collection(db, reportPath), {
+        reporterId: user.uid,
+        category: payload.category,
+        description: cleanDesc,
+        deviceInfo: sanitizeText(payload.deviceInfo || '', 120),
+        status: 'open',
+        createdAt: serverTimestamp(),
+      });
+      setToast('Report submitted. Thank you!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, reportPath);
     }
   };
 
@@ -892,7 +1076,7 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F4F6F4] dark:bg-[#070A08]">
         <div className="flex items-center gap-2.5 text-sm font-medium text-[#5A6B60] dark:text-[#96A89C]">
-          <BatteryCharging className="w-5 h-5 text-[#22C55E]" />
+          <BrandLogo sizeClass="w-8 h-8" />
           Loading LendAVolt...
         </div>
       </div>
@@ -915,6 +1099,17 @@ export default function App() {
 
   const appShell = (
     <div className="min-h-screen bg-[#F4F6F4] dark:bg-[#070A08] text-[#0E1511] dark:text-[#ECF1ED] flex flex-col">
+      {/* Offline notice banner */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="bg-[#18211B] border-b border-amber-500/35 text-amber-200 px-4 py-2 text-xs text-center sticky top-0 z-50 flex items-center justify-center gap-2"
+        >
+          <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>{t.offlineNotice}</span>
+        </div>
+      )}
+
       {/* Demo Key Quota Banner (Case A) */}
       {quotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -937,8 +1132,8 @@ export default function App() {
         {/* Desktop left navigation rail */}
         <aside className="hidden lg:flex lg:flex-col lg:w-60 shrink-0 border-r border-[#DCE3DD] dark:border-[#19211C] bg-white dark:bg-[#0A0E0C] px-4 py-6 justify-between sticky top-0 h-screen">
           <div className="space-y-8">
-            <div className="px-3 flex items-center gap-2">
-              <BatteryCharging className="w-6 h-6 text-[#22C55E]" />
+            <div className="px-3 flex items-center gap-2.5">
+              <BrandLogo sizeClass="w-8 h-8" />
               <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
                 LendAVolt
               </span>
@@ -962,7 +1157,7 @@ export default function App() {
                   >
                     <span className="inline-flex items-center gap-3">
                       <Icon className="w-4 h-4" />
-                      {item.label}
+                      {navLabels[item.id]}
                     </span>
                     {showCount && (
                       <span className="font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
@@ -984,8 +1179,8 @@ export default function App() {
         <div className="flex-1 flex flex-col min-w-0">
           {/* Compact mobile top bar with Android 15/17 safe-area inset */}
           <header className="lg:hidden sticky top-0 z-30 pt-safe pb-3 px-4 min-h-[56px] flex items-center justify-between bg-[#F4F6F4] dark:bg-[#070A08] border-b border-[#DCE3DD] dark:border-[#19211C]">
-            <div className="flex items-center gap-2 shrink-0">
-              <BatteryCharging className="w-5 h-5 text-[#22C55E]" />
+            <div className="flex items-center gap-2.5 shrink-0">
+              <BrandLogo sizeClass="w-7 h-7" />
               <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
                 LendAVolt
               </span>
@@ -1041,6 +1236,7 @@ export default function App() {
                 }
                 onUpdatePrefs={handleUpdateProfile}
                 onOpenNearby={() => setSection('nearby')}
+                onTriggerSos={handleTriggerSos}
                 onOpenRequests={() => setSection('requests')}
                 onOpenActiveSession={() => {
                   if (activeSession) setOpenSessionId(activeSession.id);
@@ -1054,8 +1250,11 @@ export default function App() {
                 locationNotice={locationNotice}
                 isDark={isDark}
                 quotaExceeded={quotaExceeded}
+                sosResetSignal={sosResetSignal}
                 onRequestLocation={handleRequestLocation}
                 onSelectMember={(member) => setSelectedMember(member)}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
               />
             ) : section === 'requests' ? (
               <RequestsView
@@ -1071,6 +1270,8 @@ export default function App() {
                 sessions={allSessions}
                 currentUid={uid}
                 reviewedSessionIds={reviewedSessionIds}
+                profile={profile}
+                reviewsReceived={reviews.filter((r) => r.revieweeId === uid)}
                 onOpenSession={(sess) => setOpenSessionId(sess.id)}
               />
             ) : (
@@ -1078,12 +1279,21 @@ export default function App() {
                 profile={profile}
                 privateSettings={privateSettings}
                 reviews={reviews.filter((r) => r.revieweeId === uid)}
+                sessions={allSessions}
+                blockedUserIds={blockedUserIds}
                 isDark={isDark}
                 accentScheme={accentScheme}
+                soundAlertsEnabled={soundAlertsEnabled}
+                distanceUnit={distanceUnit}
                 onToggleTheme={() => setIsDark((v) => !v)}
                 onChangeAccent={setAccentScheme}
+                onToggleSoundAlerts={setSoundAlertsEnabled}
+                onChangeDistanceUnit={setDistanceUnit}
+                onOpenWelcomeTour={() => setShowWelcomeTour(true)}
                 onSaveProfile={handleUpdateProfile}
                 onSavePrivate={handleUpdatePrivate}
+                onUnblockUser={handleUnblockUser}
+                onSubmitBugReport={handleSubmitBugReport}
                 onSignOut={async () => {
                   await signOutNativeGoogleIfPresent();
                   await signOut(auth);
@@ -1121,11 +1331,16 @@ export default function App() {
               <span className="relative">
                 <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
                 {showBadge && (
-                  <span className="sr-only">{pendingIncomingCount} pending</span>
+                  <span
+                    aria-label={`${pendingIncomingCount} pending requests`}
+                    className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-[#111111] text-[9px] font-bold font-mono tabular-nums flex items-center justify-center leading-none shadow-sm"
+                  >
+                    {pendingIncomingCount > 9 ? '9+' : pendingIncomingCount}
+                  </span>
                 )}
               </span>
               <span className="text-[10px] font-medium tracking-tight leading-none">
-                {item.label}
+                {navLabels[item.id]}
               </span>
             </button>
           );
@@ -1148,25 +1363,59 @@ export default function App() {
           member={selectedMember}
           currentUserProfile={profile}
           reviews={reviews.filter((r) => r.revieweeId === selectedMember.uid)}
+          isBlocked={blockedUserIds.includes(selectedMember.uid)}
+          isFavorite={favoriteIds.includes(selectedMember.uid)}
+          onToggleFavorite={handleToggleFavorite}
+          onBlockUser={handleBlockUser}
+          onReportMember={handleSubmitBugReport}
           onClose={() => setSelectedMember(null)}
           onSendRequest={handleSendRequest}
         />
       )}
 
       {/* Active/past session monitor & live chat */}
-      {openSession && profile && (
-        <SessionPanel
-          session={openSession}
-          currentUid={uid}
-          currentName={profile.displayName}
-          usbSafety={usbSafety}
-          onRefreshUsbSafety={handleRefreshUsbSafety}
-          onClose={() => setOpenSessionId(null)}
-          onUpdateProgress={handleUpdateSessionProgress}
-          onEndSession={handleEndSession}
-          onReportIssue={handleReportIssue}
-          onSubmitReview={handleSubmitReview}
-          alreadyReviewed={reviewedSessionIds.includes(openSession.id)}
+      {openSession && profile && (() => {
+        const partnerUid =
+          openSession.requesterId === uid ? openSession.providerId : openSession.requesterId;
+        const partnerMember = allNearbyMembers.find((m) => m.uid === partnerUid);
+        const partnerApproxCoords =
+          partnerMember &&
+          partnerMember.approxLat !== undefined &&
+          partnerMember.approxLng !== undefined
+            ? { lat: partnerMember.approxLat, lng: partnerMember.approxLng }
+            : null;
+        const providerCapacityMah =
+          openSession.requesterId === uid
+            ? partnerMember?.batteryCapacityMah || 4500
+            : profile.batteryCapacityMah || 4500;
+        return (
+          <SessionPanel
+            session={openSession}
+            currentUid={uid}
+            currentName={profile.displayName}
+            batteryTempC={hardwareInfo?.temperatureC}
+            providerCapacityMah={providerCapacityMah}
+            partnerApproxCoords={partnerApproxCoords}
+            usbSafety={usbSafety}
+            onRefreshUsbSafety={handleRefreshUsbSafety}
+            onBlockUser={handleBlockUser}
+            onClose={() => setOpenSessionId(null)}
+            onUpdateProgress={handleUpdateSessionProgress}
+            onEndSession={handleEndSession}
+            onReportIssue={handleReportIssue}
+            onSubmitReview={handleSubmitReview}
+            alreadyReviewed={reviewedSessionIds.includes(openSession.id)}
+          />
+        );
+      })()}
+
+      {/* First-time 3-step welcome tour */}
+      {showWelcomeTour && (
+        <WelcomeTourModal
+          onClose={() => {
+            markWelcomeTourSeen();
+            setShowWelcomeTour(false);
+          }}
         />
       )}
     </div>

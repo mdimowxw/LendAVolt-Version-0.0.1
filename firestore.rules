@@ -114,14 +114,32 @@ service cloud.firestore {
         'ownerId', 'tosAccepted', 'locationSharingEnabled', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'ownerId', 'email', 'tosAccepted', 'locationSharingEnabled', 'createdAt', 'updatedAt'
+        'ownerId', 'email', 'tosAccepted', 'locationSharingEnabled', 'blockedUserIds', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerId) &&
       (!('email' in data) || isOptionalString(data.email, 180)) &&
       data.tosAccepted is bool &&
       data.locationSharingEnabled is bool &&
+      (!('blockedUserIds' in data) || (
+        data.blockedUserIds is list && data.blockedUserIds.size() <= 200
+      )) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidBugReport(data) {
+      return data.keys().hasAll([
+        'reporterId', 'category', 'description', 'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'reporterId', 'category', 'description', 'deviceInfo', 'status', 'createdAt'
+      ]) &&
+      isValidId(data.reporterId) &&
+      data.category in ['bug', 'crash', 'safety', 'feature', 'account'] &&
+      isNonEmptyString(data.description, 5, 1000) &&
+      (!('deviceInfo' in data) || isOptionalString(data.deviceInfo, 120)) &&
+      data.status == 'open' &&
+      data.createdAt is timestamp;
     }
 
     function isValidChargingRequest(data) {
@@ -297,7 +315,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'email', 'tosAccepted', 'locationSharingEnabled', 'updatedAt'
+          'email', 'tosAccepted', 'locationSharingEnabled', 'blockedUserIds', 'updatedAt'
         ]);
 
       allow delete: if isValidId(userId) && isSignedIn() && userId == request.auth.uid;
@@ -476,6 +494,20 @@ service cloud.firestore {
             get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.requesterId == incoming().revieweeId
           )
         );
+
+      allow update, delete: if false;
+    }
+
+    // --- 6. Owner-Scoped Bug & Safety Reports ---
+    match /bug_reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && existing().reporterId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.reporterId == request.auth.uid;
+
+      allow create: if isValidId(reportId) &&
+        isVerified() &&
+        isValidBugReport(incoming()) &&
+        incoming().reporterId == request.auth.uid &&
+        isValidTimestamp(incoming().createdAt);
 
       allow update, delete: if false;
     }

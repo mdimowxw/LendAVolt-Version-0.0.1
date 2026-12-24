@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BatteryCharging,
   Cable,
   Clock,
   Cpu,
+  Flame,
   Plug,
   ShieldCheck,
   Wifi,
@@ -12,6 +14,8 @@ import {
 } from 'lucide-react';
 import { BatteryRing } from './BatteryRing';
 import { UsbSafetyCard } from './UsbSafetyCard';
+import { getOverheatLevel, SOS_BATTERY_PCT } from '../lib/alerts';
+import { useI18n } from '../lib/I18nContext';
 import {
   calculateEstimatedMinutes,
   calculateShareableMah,
@@ -43,6 +47,7 @@ interface HomeViewProps {
   nearbyAvailableCount: number;
   onUpdatePrefs: (patch: Partial<MemberProfile>) => Promise<void>;
   onOpenNearby: () => void;
+  onTriggerSos?: () => void;
   onOpenRequests: () => void;
   onOpenActiveSession: () => void;
 }
@@ -60,9 +65,11 @@ export function HomeView({
   nearbyAvailableCount,
   onUpdatePrefs,
   onOpenNearby,
+  onTriggerSos,
   onOpenRequests,
   onOpenActiveSession,
 }: HomeViewProps) {
+  const { t } = useI18n();
   const effectiveCapacityMah =
     profile.batteryCapacityMah && profile.batteryCapacityMah >= VALIDATION_LIMITS.batteryCapacityMin
       ? profile.batteryCapacityMah
@@ -138,6 +145,8 @@ export function HomeView({
   const osRemainingLabel = formatDurationMinutes(dischargingMinutes);
 
   const trustLabel = getTrustLabel(profile.trustScore, profile.reviewCount);
+  const overheatLevel = getOverheatLevel(hardwareInfo?.temperatureC);
+  const showSosBanner = draftCurrent <= SOS_BATTERY_PCT && !isChargingDevice;
 
   return (
     <div className="space-y-6 pb-8">
@@ -145,10 +154,10 @@ export function HomeView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">
-            Hi, {profile.displayName.split(' ')[0]}
+            {t.greeting}, {profile.displayName.split(' ')[0]}
           </h1>
           <p className="text-sm text-[#56685C] dark:text-[#93A498]">
-            {nearbyAvailableCount} helpers available nearby · {trustLabel}
+            {nearbyAvailableCount} {t.helpersAvailable} · {trustLabel}
             {profile.reviewCount > 0 ? ` (${profile.trustScore.toFixed(1)}/5)` : ''}
           </p>
         </div>
@@ -157,10 +166,67 @@ export function HomeView({
           onClick={onOpenNearby}
           className="min-h-[46px] px-5 rounded-xl bg-[#22C55E] text-[#051B0C] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#1EA850] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
         >
-          Find battery nearby
+          {t.findBatteryNearby}
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Overheat safety alert */}
+      {overheatLevel !== 'none' && hardwareInfo?.temperatureC !== undefined && (
+        <div
+          role="alert"
+          className={`rounded-2xl p-4 flex items-start gap-3 border ${
+            overheatLevel === 'critical'
+              ? 'bg-red-500/15 border-red-500/40 text-red-900 dark:text-red-200'
+              : 'bg-amber-500/15 border-amber-500/35 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              overheatLevel === 'critical'
+                ? 'bg-red-500/20 text-red-600 dark:text-red-300'
+                : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+            }`}
+          >
+            <Flame className="w-5 h-5" />
+          </div>
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-sm font-bold">
+              {overheatLevel === 'critical' ? t.batteryOverheating : t.batteryWarm} ({hardwareInfo.temperatureC.toFixed(1)}°C)
+            </p>
+            <p className="text-xs leading-relaxed opacity-90">
+              Pause battery sharing, unplug any cable or remove thick cases, and let your phone cool down in the shade before continuing.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* SOS low-battery quick rescue button under 20% */}
+      {showSosBanner && (
+        <div className="rounded-2xl bg-red-600/10 dark:bg-red-500/15 border border-red-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-red-800 dark:text-red-200">
+                {t.lowBatterySos} ({draftCurrent}%)
+              </p>
+              <p className="text-xs text-red-700/90 dark:text-red-200/80">
+                Jump straight to the closest available helper and request a meetup.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onTriggerSos || onOpenNearby}
+            className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <Zap className="w-4 h-4" />
+            {t.sosButton}
+          </button>
+        </div>
+      )}
 
       {/* Active session alert bar when live */}
       {activeSession && (
@@ -175,7 +241,7 @@ export function HomeView({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-[#ECF1ED] truncate">
-                Active charging session
+                {t.activeSession}
               </p>
               <p className="text-xs text-[#9CD9AE] font-mono tabular-nums truncate">
                 Provider {activeSession.currentProviderPct}% · Receiving {activeSession.currentRequesterPct}%
@@ -209,7 +275,7 @@ export function HomeView({
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-                Your battery
+                {t.yourBattery}
               </h2>
               <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] mt-0.5">
                 {batterySupported
@@ -229,7 +295,7 @@ export function HomeView({
                   : 'bg-[#E9EFEA] dark:bg-[#19221C] text-[#4C5E52] dark:text-[#9AA99E]'
               }`}
             >
-              {profile.availableForSharing ? 'Sharing On' : 'Sharing Off'}
+              {profile.availableForSharing ? t.sharingOn : t.sharingOff}
             </button>
           </div>
 
@@ -242,7 +308,7 @@ export function HomeView({
             />
             <div className="w-full space-y-3 text-sm">
               <div className="flex items-center justify-between border-b border-[#E7EDE8] dark:border-[#1A221D] pb-2">
-                <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">Available to share</span>
+                <span className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">{t.availableToShare}</span>
                 <span className="font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80]">
                   {shareablePct}%
                 </span>
@@ -446,7 +512,7 @@ export function HomeView({
         <section className="lg:col-span-7 rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-6">
           <div className="space-y-1">
             <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-              Power sharing thresholds
+              {t.powerThresholds}
             </h2>
             <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">
               Set the battery level you are willing to share down to. LendAVolt alerts you when your threshold is reached.
@@ -483,7 +549,7 @@ export function HomeView({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="share-until-slider" className="font-medium text-[#3C4D42] dark:text-[#B5C4B9]">
-                  Share down to
+                  {t.shareDownTo}
                 </label>
                 <span className="font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80]">
                   {draftShareUntil}%
@@ -512,7 +578,7 @@ export function HomeView({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="preserve-slider" className="font-medium text-[#3C4D42] dark:text-[#B5C4B9]">
-                  Minimum battery to preserve
+                  {t.minPreserve}
                 </label>
                 <span className="font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
                   {draftMinPreserve}%
@@ -536,7 +602,7 @@ export function HomeView({
             {/* Preferred speed segmented control */}
             <div className="space-y-2">
               <span className="block text-xs font-medium text-[#3C4D42] dark:text-[#B5C4B9]">
-                Preferred charging speed
+                {t.preferredSpeed}
               </span>
               <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#EEF2EF] dark:bg-[#151C18]">
                 {(['eco', 'standard', 'fast'] as PowerSpeed[]).map((spd) => {

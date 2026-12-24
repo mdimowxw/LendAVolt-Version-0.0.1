@@ -11,15 +11,18 @@ import {
 } from 'firebase/auth';
 import {
   ArrowRight,
-  BatteryCharging,
   Cable,
   CheckCircle2,
+  Globe,
   MailCheck,
   RefreshCw,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import { auth, googleProvider } from '../lib/firebase';
+import { LOCALE_OPTIONS, type AppLocale } from '../lib/i18n';
+import { useI18n } from '../lib/I18nContext';
 import {
   hasNativeGoogleAuthPlugin,
   isCapacitorNative,
@@ -27,6 +30,7 @@ import {
 } from '../lib/nativeGoogleAuth';
 import { ONBOARDING_HERO_IMAGE } from '../data/communityHosts';
 import { parseFirestoreErrorMessage } from '../lib/validation';
+import { LegalDocsModal, type LegalTab } from './LegalDocsModal';
 
 interface OnboardingAuthProps {
   currentUser: User | null;
@@ -41,6 +45,7 @@ export function OnboardingAuth({
   onEmailVerified,
   onTosAccepted,
 }: OnboardingAuthProps) {
+  const { locale, setLocale, t } = useI18n();
   const [mode, setMode] = useState<'welcome' | 'signin' | 'signup'>('welcome');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -50,6 +55,7 @@ export function OnboardingAuth({
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState(initialNotice);
   const [heroError, setHeroError] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
 
   const handleGoogleSignIn = async () => {
     if (!tosChecked) {
@@ -226,8 +232,8 @@ export function OnboardingAuth({
         <div className="absolute inset-0 bg-gradient-to-t from-[#070A08] via-[#070A08]/60 to-[#070A08]/25" />
 
         <div className="relative z-10 p-6 pt-[max(2.5rem,env(safe-area-inset-top))] lg:p-12 max-w-2xl space-y-5">
-          <div className="inline-flex items-center gap-2 text-white">
-            <BatteryCharging className="w-6 h-6 text-[#22C55E]" />
+          <div className="inline-flex items-center gap-2.5 text-white">
+            <BrandLogo sizeClass="w-9 h-9" />
             <span className="font-display text-xl font-bold tracking-tight">LendAVolt</span>
           </div>
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.1]">
@@ -256,13 +262,30 @@ export function OnboardingAuth({
       {/* Auth panel */}
       <div className="lg:col-span-5 flex items-center justify-center p-6 pb-[max(3.5rem,env(safe-area-inset-bottom))] sm:p-10 lg:p-14">
         <div className="w-full max-w-sm space-y-6">
+          <div className="flex items-center justify-end">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#5A6B60] dark:text-[#8E9F93]">
+              <Globe className="w-3.5 h-3.5 text-[#22C55E]" />
+              <select
+                aria-label="Language"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as AppLocale)}
+                className="min-h-[34px] rounded-lg bg-white dark:bg-[#111713] border border-[#CFD9D1] dark:border-[#242F27] px-2 text-xs font-medium text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none focus:border-[#22C55E]"
+              >
+                {LOCALE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="space-y-1.5">
             <h2 className="text-2xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">
               {mode === 'signup'
-                ? 'Create your account'
+                ? t.createAccount
                 : mode === 'signin'
-                  ? 'Welcome back'
-                  : 'Get started on Android'}
+                  ? t.welcomeBack
+                  : t.getStarted}
             </h2>
             <p className="text-sm text-[#56685C] dark:text-[#93A498]">
               {mode === 'signup'
@@ -292,7 +315,7 @@ export function OnboardingAuth({
                 disabled={loading}
                 className="w-full min-h-[48px] px-4 rounded-xl bg-[#22C55E] text-[#051B0C] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#1EA850] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
               >
-                Continue with Google
+                {t.continueGoogle}
                 <ArrowRight className="w-4 h-4" />
               </button>
               <div className="pt-2 flex items-center gap-3">
@@ -309,7 +332,7 @@ export function OnboardingAuth({
                   }}
                   className="min-h-[44px] rounded-xl bg-[#E9EFEA] dark:bg-[#151C18] text-[#0E1511] dark:text-[#ECF1ED] font-medium text-sm hover:bg-[#DCE5DE] dark:hover:bg-[#1C2520] transition-colors cursor-pointer"
                 >
-                  Sign In
+                  {t.signInBtn}
                 </button>
                 <button
                   type="button"
@@ -319,7 +342,7 @@ export function OnboardingAuth({
                   }}
                   className="min-h-[44px] rounded-xl border border-[#CBD6CE] dark:border-[#253028] text-[#0E1511] dark:text-[#ECF1ED] font-medium text-sm hover:bg-[#E9EFEA] dark:hover:bg-[#151C18] transition-colors cursor-pointer"
                 >
-                  Sign Up
+                  {t.signUpBtn}
                 </button>
               </div>
             </div>
@@ -416,7 +439,31 @@ export function OnboardingAuth({
               className="mt-0.5 accent-[#22C55E] w-4 h-4 shrink-0"
             />
             <span>
-              I accept the LendAVolt Terms of Service and Privacy Policy. Approximate location is only shared when I turn it on.
+              I accept the LendAVolt{' '}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setLegalTab('terms');
+                }}
+                className="font-semibold text-[#16A34A] dark:text-[#4ADE80] underline cursor-pointer"
+              >
+                Terms of Service
+              </button>{' '}
+              and{' '}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setLegalTab('privacy');
+                }}
+                className="font-semibold text-[#16A34A] dark:text-[#4ADE80] underline cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              . Approximate location is only shared when I turn it on.
             </span>
           </label>
 
@@ -428,6 +475,10 @@ export function OnboardingAuth({
           </div>
         </div>
       </div>
+
+      {legalTab && (
+        <LegalDocsModal initialTab={legalTab} onClose={() => setLegalTab(null)} />
+      )}
     </div>
   );
 }

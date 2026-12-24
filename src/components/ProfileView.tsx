@@ -1,24 +1,43 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Award,
+  Ban,
+  Bell,
+  Bug,
   Camera,
+  Check,
   CheckCircle2,
   Coffee,
+  Compass,
   ExternalLink,
+  FileText,
+  Globe,
   Info,
   LifeBuoy,
+  Lock,
   LogOut,
   Moon,
   Palette,
+  Ruler,
   Save,
+  Share2,
   Shield,
   Star,
   Sun,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { AboutAppModal } from './AboutAppModal';
 import { AvatarImage } from './AvatarImage';
+import { BugReportModal } from './BugReportModal';
 import { DeleteAccountModal } from './DeleteAccountModal';
+import { LegalDocsModal } from './LegalDocsModal';
 import { SupportContactsModal } from './SupportContactsModal';
+import { playAlertTone } from '../lib/alerts';
+import type { DistanceUnit } from '../lib/prefs';
+import { LOCALE_OPTIONS, type AppLocale } from '../lib/i18n';
+import { useI18n } from '../lib/I18nContext';
+import { computeHelperStats } from '../lib/badges';
 import { estimateBatteryCapacityMah, getTrustLabel } from '../lib/deviceBattery';
 import { GEAR_OPTIONS, sanitizeGearList } from '../lib/gear';
 import { processProfilePhotoFile } from '../lib/imageUtils';
@@ -31,9 +50,11 @@ import {
   VALIDATION_LIMITS,
 } from '../lib/validation';
 import type {
+  BugReportCategory,
   GearOption,
   MemberProfile,
   PlatformType,
+  PowerSession,
   PrivateAccountSettings,
   TrustFeedback,
 } from '../types/models';
@@ -42,12 +63,25 @@ interface ProfileViewProps {
   profile: MemberProfile;
   privateSettings: PrivateAccountSettings | null;
   reviews: TrustFeedback[];
+  sessions?: PowerSession[];
+  blockedUserIds?: string[];
   isDark: boolean;
   accentScheme: AccentScheme;
+  soundAlertsEnabled?: boolean;
+  distanceUnit?: DistanceUnit;
   onToggleTheme: () => void;
   onChangeAccent: (scheme: AccentScheme) => void;
+  onToggleSoundAlerts?: (enabled: boolean) => void;
+  onChangeDistanceUnit?: (unit: DistanceUnit) => void;
+  onOpenWelcomeTour?: () => void;
   onSaveProfile: (patch: Partial<MemberProfile>) => Promise<void>;
   onSavePrivate: (patch: Partial<PrivateAccountSettings>) => Promise<void>;
+  onUnblockUser?: (targetUid: string) => Promise<void>;
+  onSubmitBugReport?: (payload: {
+    category: BugReportCategory;
+    description: string;
+    deviceInfo: string;
+  }) => Promise<void>;
   onSignOut: () => Promise<void>;
   onDeleteAccount: (password?: string) => Promise<void>;
   userEmail?: string | null;
@@ -59,18 +93,28 @@ export function ProfileView({
   profile,
   privateSettings,
   reviews,
+  sessions = [],
+  blockedUserIds = [],
   isDark,
   accentScheme,
+  soundAlertsEnabled = true,
+  distanceUnit = 'km',
   onToggleTheme,
   onChangeAccent,
+  onToggleSoundAlerts,
+  onChangeDistanceUnit,
+  onOpenWelcomeTour,
   onSaveProfile,
   onSavePrivate,
+  onUnblockUser,
+  onSubmitBugReport,
   onSignOut,
   onDeleteAccount,
   userEmail,
   hasPasswordProvider,
   hasGoogleProvider,
 }: ProfileViewProps) {
+  const { locale, setLocale, t } = useI18n();
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [username, setUsername] = useState(profile.username);
   const [photoUrl, setPhotoUrl] = useState(profile.photoUrl || '');
@@ -101,7 +145,42 @@ export function ProfileView({
   const [errorMsg, setErrorMsg] = useState('');
   const [showSupportContacts, setShowSupportContacts] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [showBugReportModal, setShowBugReportModal] = useState(false);
+  const [showLegalModal, setShowLegalModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [unblockingUid, setUnblockingUid] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const helperStats = computeHelperStats(sessions, profile, reviews);
+
+  const handleShareApp = async () => {
+    const shareUrl =
+      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : 'https://lendavolt.app';
+    const shareText =
+      'Join me on LendAVolt — a community app for sharing spare phone battery in safe public places!';
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: 'LendAVolt',
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // User cancelled native share sheet or browser denied it; try clipboard fallback
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+        setInviteCopied(true);
+        window.setTimeout(() => setInviteCopied(false), 3000);
+      }
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   const handlePhotoSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -215,7 +294,7 @@ export function ProfileView({
             className="min-h-[44px] px-4 rounded-xl bg-[#EDF2EE] dark:bg-[#17201B] text-[#0E1511] dark:text-[#ECF1ED] text-xs font-medium inline-flex items-center gap-2 hover:bg-[#E0E8E2] dark:hover:bg-[#1E2A23] transition-colors cursor-pointer"
           >
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            {isDark ? 'Light mode' : 'OLED dark'}
+            {isDark ? t.lightMode : t.darkMode}
           </button>
           <button
             type="button"
@@ -223,7 +302,7 @@ export function ProfileView({
             className="min-h-[44px] px-4 rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-[#526458] dark:text-[#98A89D] text-xs font-medium inline-flex items-center gap-1.5 hover:text-red-500 hover:border-red-500/40 transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            Sign out
+            {t.signOut}
           </button>
         </div>
       </div>
@@ -235,7 +314,7 @@ export function ProfileView({
           className="lg:col-span-7 rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-5"
         >
           <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-            Edit profile &amp; visibility
+            {t.editProfileTitle}
           </h2>
 
           <div className="grid sm:grid-cols-2 gap-4">
@@ -483,7 +562,7 @@ export function ProfileView({
             className="w-full sm:w-auto min-h-[46px] px-6 rounded-xl bg-[#22C55E] text-[#051B0C] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#1EA850] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
-            {saving ? 'Saving...' : 'Save changes'}
+            {saving ? t.saving : t.saveChanges}
           </button>
         </form>
 
@@ -492,7 +571,7 @@ export function ProfileView({
           {/* About & Contact Us tiles */}
           <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-5 space-y-4">
             <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-              About &amp; Contact Us
+              {t.aboutContactTitle}
             </h2>
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -530,6 +609,86 @@ export function ProfileView({
                   </p>
                 </div>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowBugReportModal(true)}
+                disabled={!onSubmitBugReport}
+                className="min-h-[132px] w-full rounded-2xl bg-[#F4F7F5] dark:bg-[#141B17] border border-[#DCE3DD] dark:border-[#222C25] hover:border-[#22C55E] p-4 flex flex-col items-center justify-center gap-2.5 text-center transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <div className="w-11 h-11 rounded-xl bg-[#22C55E]/15 text-[#16A34A] dark:text-[#4ADE80] flex items-center justify-center">
+                  <Bug className="w-6 h-6" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-[#0E1511] dark:text-[#ECF1ED]">
+                    Report a Bug
+                  </p>
+                  <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                    Issues &amp; feedback
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowLegalModal(true)}
+                className="min-h-[132px] w-full rounded-2xl bg-[#F4F7F5] dark:bg-[#141B17] border border-[#DCE3DD] dark:border-[#222C25] hover:border-[#22C55E] p-4 flex flex-col items-center justify-center gap-2.5 text-center transition-colors cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-xl bg-[#22C55E]/15 text-[#16A34A] dark:text-[#4ADE80] flex items-center justify-center">
+                  <FileText className="w-6 h-6" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-[#0E1511] dark:text-[#ECF1ED]">
+                    Privacy &amp; Terms
+                  </p>
+                  <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                    Data &amp; safety rules
+                  </p>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* Helper badges & impact */}
+          <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-2">
+                <Award className="w-4 h-4 text-[#22C55E]" />
+                {t.helperBadgesTitle}
+              </h2>
+              <span className="text-xs font-mono font-semibold tabular-nums text-[#16A34A] dark:text-[#4ADE80] inline-flex items-center gap-1">
+                <Zap className="w-3.5 h-3.5" />
+                {helperStats.totalMahShared.toLocaleString()} mAh
+              </span>
+            </div>
+            <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">
+              {helperStats.unlockedCount} of {helperStats.badges.length} badges unlocked · Estimated total shared based on completed sessions.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {helperStats.badges.map((badge) => (
+                <div
+                  key={badge.id}
+                  className={`rounded-2xl p-3 border space-y-1 ${
+                    badge.unlocked
+                      ? 'bg-[#EAF5EE] dark:bg-[#122118] border-[#22C55E]/35'
+                      : 'bg-[#F6F8F6] dark:bg-[#131915] border-[#DCE3DD] dark:border-[#1F2922] opacity-70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] truncate">
+                      {badge.label}
+                    </p>
+                    {badge.unlocked ? (
+                      <Award className="w-3.5 h-3.5 text-[#16A34A] dark:text-[#4ADE80] shrink-0" />
+                    ) : (
+                      <Lock className="w-3 h-3 text-[#809286] shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[10px] font-mono tabular-nums text-[#5A6B60] dark:text-[#8E9F93]">
+                    {badge.progressLabel}
+                  </p>
+                </div>
+              ))}
             </div>
           </section>
 
@@ -538,7 +697,7 @@ export function ProfileView({
             <div className="space-y-0.5">
               <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-2">
                 <Palette className="w-4 h-4 text-[#22C55E]" />
-                Color scheme
+                {t.colorSchemeTitle}
               </h2>
               <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">
                 Customize your accent color. Saved automatically on this device.
@@ -571,12 +730,123 @@ export function ProfileView({
                 );
               })}
             </div>
+
+            <div className="pt-3 border-t border-[#E7EDE8] dark:border-[#1A221D] flex items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <label
+                  htmlFor="profile-language-select"
+                  className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5"
+                >
+                  <Globe className="w-3.5 h-3.5 text-[#22C55E]" />
+                  {t.languageLabel}
+                </label>
+                <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                  {t.languageHint}
+                </p>
+              </div>
+              <select
+                id="profile-language-select"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as AppLocale)}
+                className="min-h-[36px] px-3 rounded-xl bg-[#EDF2EE] dark:bg-[#17201B] border border-[#CBD6CE] dark:border-[#26322A] text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] focus:outline-none focus:border-[#22C55E] cursor-pointer shrink-0"
+              >
+                {LOCALE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName} ({opt.shortLabel})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {onToggleSoundAlerts && (
+              <div className="pt-3 border-t border-[#E7EDE8] dark:border-[#1A221D] flex items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 text-[#22C55E]" />
+                    {t.soundAlertsLabel}
+                  </p>
+                  <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                    {t.soundAlertsHint}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={soundAlertsEnabled}
+                  onClick={() => {
+                    const next = !soundAlertsEnabled;
+                    onToggleSoundAlerts(next);
+                    if (next) {
+                      window.setTimeout(() => playAlertTone('message'), 50);
+                    }
+                  }}
+                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                    soundAlertsEnabled
+                      ? 'bg-[#22C55E] text-[#051B0C]'
+                      : 'bg-[#EDF2EE] dark:bg-[#17201B] text-[#526458] dark:text-[#98A89D]'
+                  }`}
+                >
+                  {soundAlertsEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+            )}
+
+            {onChangeDistanceUnit && (
+              <div className="pt-3 border-t border-[#E7EDE8] dark:border-[#1A221D] flex items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                    <Ruler className="w-3.5 h-3.5 text-[#22C55E]" />
+                    {t.distanceUnitsLabel}
+                  </p>
+                  <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                    {t.distanceUnitsHint}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-[#EDF2EE] dark:bg-[#151C18] shrink-0">
+                  {(['km', 'mi'] as DistanceUnit[]).map((unit) => (
+                    <button
+                      key={unit}
+                      type="button"
+                      aria-pressed={distanceUnit === unit}
+                      onClick={() => onChangeDistanceUnit(unit)}
+                      className={`min-h-[30px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        distanceUnit === unit
+                          ? 'bg-white dark:bg-[#22C55E] text-[#0E1511] dark:text-[#051B0C]'
+                          : 'text-[#526458] dark:text-[#93A498]'
+                      }`}
+                    >
+                      {unit}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {onOpenWelcomeTour && (
+              <div className="pt-3 border-t border-[#E7EDE8] dark:border-[#1A221D] flex items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-1.5">
+                    <Compass className="w-3.5 h-3.5 text-[#22C55E]" />
+                    {t.welcomeTourLabel}
+                  </p>
+                  <p className="text-[11px] text-[#5A6B60] dark:text-[#8E9F93]">
+                    {t.welcomeTourHint}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenWelcomeTour}
+                  className="min-h-[34px] px-3 rounded-xl border border-[#CBD6CE] dark:border-[#26322A] text-xs font-medium text-[#0E1511] dark:text-[#ECF1ED] hover:border-[#22C55E] transition-colors cursor-pointer shrink-0"
+                >
+                  {t.viewTourBtn}
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Reputation & feedback */}
           <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-4">
             <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-              Trust &amp; reviews
+              {t.trustReviewsTitle}
             </h2>
             <div className="grid grid-cols-3 gap-2.5 text-center">
               <div className="rounded-2xl bg-[#F2F6F3] dark:bg-[#141B17] p-3">
@@ -625,6 +895,48 @@ export function ProfileView({
             )}
           </section>
 
+          {/* Blocked users */}
+          {blockedUserIds.length > 0 && onUnblockUser && (
+            <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED] inline-flex items-center gap-2">
+                  <Ban className="w-4 h-4 text-red-500" />
+                  Blocked users ({blockedUserIds.length})
+                </h2>
+              </div>
+              <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93]">
+                Blocked members are hidden from your Nearby map and pending requests. Only you can see this list.
+              </p>
+              <div className="divide-y divide-[#E7EDE8] dark:divide-[#1A221D]">
+                {blockedUserIds.map((blockedId) => (
+                  <div
+                    key={blockedId}
+                    className="py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <span className="text-xs font-mono text-[#3C4D42] dark:text-[#B4C4B9] truncate">
+                      Member {blockedId.slice(0, 8)}…
+                    </span>
+                    <button
+                      type="button"
+                      disabled={unblockingUid === blockedId}
+                      onClick={async () => {
+                        setUnblockingUid(blockedId);
+                        try {
+                          await onUnblockUser(blockedId);
+                        } finally {
+                          setUnblockingUid(null);
+                        }
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg border border-[#CBD6CE] dark:border-[#26322A] text-xs font-medium text-[#0E1511] dark:text-[#ECF1ED] hover:border-[#22C55E] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {unblockingUid === blockedId ? 'Unblocking...' : 'Unblock'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Delete account */}
           <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-red-500/25 p-6 space-y-4">
             <div className="flex items-start gap-3">
@@ -633,7 +945,7 @@ export function ProfileView({
               </div>
               <div className="space-y-1 min-w-0">
                 <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-                  Delete account
+                  {t.deleteAccountTitle}
                 </h2>
                 <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] leading-relaxed">
                   Permanently remove your LendAVolt profile, settings, and login. You will be asked to enter a verification code first.
@@ -650,6 +962,40 @@ export function ProfileView({
             </button>
           </section>
 
+          {/* Share LendAVolt invite card */}
+          <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#22C55E]/15 text-[#16A34A] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
+                <Share2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
+                  {t.inviteFriendsTitle}
+                </h2>
+                <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] leading-relaxed">
+                  More members means faster help nearby. Share LendAVolt with classmates, friends, or your local community.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleShareApp()}
+              className="w-full min-h-[46px] px-4 rounded-xl bg-[#22C55E] hover:bg-[#1EA850] text-[#051B0C] font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {inviteCopied ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>{t.copiedLink}</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4" />
+                  <span>{t.shareLendAVolt}</span>
+                </>
+              )}
+            </button>
+          </section>
+
           {/* Support the creator */}
           <section className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-6 space-y-4">
             <div className="flex items-start gap-3">
@@ -658,7 +1004,7 @@ export function ProfileView({
               </div>
               <div className="space-y-1 min-w-0">
                 <h2 className="text-base font-bold text-[#0E1511] dark:text-[#ECF1ED]">
-                  Support my work
+                  {t.supportWorkTitle}
                 </h2>
                 <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] leading-relaxed">
                   LendAVolt is free and built by a student developer. If it helped you stay charged, consider buying me a coffee.
@@ -672,7 +1018,7 @@ export function ProfileView({
               className="w-full min-h-[46px] px-4 rounded-xl bg-[#FFDD00] hover:bg-[#F5D300] text-[#111111] font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
             >
               <Coffee className="w-4 h-4" />
-              <span>Buy me a coffee</span>
+              <span>{t.buyMeACoffee}</span>
               <ExternalLink className="w-3.5 h-3.5 opacity-70" />
             </a>
           </section>
@@ -684,6 +1030,16 @@ export function ProfileView({
       )}
       {showAboutModal && (
         <AboutAppModal onClose={() => setShowAboutModal(false)} />
+      )}
+      {showBugReportModal && onSubmitBugReport && (
+        <BugReportModal
+          defaultDeviceInfo={profile.deviceModel || ''}
+          onClose={() => setShowBugReportModal(false)}
+          onSubmit={onSubmitBugReport}
+        />
+      )}
+      {showLegalModal && (
+        <LegalDocsModal onClose={() => setShowLegalModal(false)} />
       )}
       {showDeleteModal && (
         <DeleteAccountModal

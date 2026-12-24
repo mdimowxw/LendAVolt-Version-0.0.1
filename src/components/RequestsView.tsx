@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Cable, Check, Play, Wifi, X } from 'lucide-react';
 import { AvatarImage } from './AvatarImage';
+import { useI18n } from '../lib/I18nContext';
 import { formatRelativeTime } from '../lib/validation';
 import type { PowerRequest } from '../types/models';
 
@@ -21,6 +22,7 @@ export function RequestsView({
   onCancel,
   onStartSession,
 }: RequestsViewProps) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'incoming' | 'outgoing'>('incoming');
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -42,10 +44,10 @@ export function RequestsView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#0E1511] dark:text-[#ECF1ED]">
-            Requests
+            {t.requestsTitle}
           </h1>
           <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] mt-0.5">
-            Coordinate incoming and outgoing battery-sharing requests
+            {t.requestsSubtitle}
           </p>
         </div>
 
@@ -59,7 +61,7 @@ export function RequestsView({
                 : 'text-[#526458] dark:text-[#93A498]'
             }`}
           >
-            Incoming ({incoming.length})
+            {t.incoming} ({incoming.length})
           </button>
           <button
             type="button"
@@ -70,7 +72,7 @@ export function RequestsView({
                 : 'text-[#526458] dark:text-[#93A498]'
             }`}
           >
-            Outgoing ({outgoing.length})
+            {t.outgoing} ({outgoing.length})
           </button>
         </div>
       </div>
@@ -78,7 +80,7 @@ export function RequestsView({
       {activeList.length === 0 ? (
         <div className="rounded-3xl bg-white dark:bg-[#0F1411] border border-[#DCE3DD] dark:border-[#1E2721] p-10 text-center space-y-2">
           <p className="text-sm font-semibold text-[#0E1511] dark:text-[#ECF1ED]">
-            No {tab} requests yet
+            {tab === 'incoming' ? t.noIncoming : t.noOutgoing}
           </p>
           <p className="text-xs text-[#5A6B60] dark:text-[#8E9F93] max-w-sm mx-auto">
             {tab === 'incoming'

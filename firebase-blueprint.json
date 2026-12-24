@@ -161,6 +161,15 @@
         "locationSharingEnabled": {
           "type": "boolean"
         },
+        "blockedUserIds": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_\\-]+$"
+          }
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -444,6 +453,40 @@
         }
       },
       "required": ["sessionId", "reviewerId", "reviewerName", "revieweeId", "rating", "comment", "createdAt"]
+    },
+    "BugReport": {
+      "title": "BugReport",
+      "description": "In-app bug, safety, or feedback report submitted by a verified user.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["bug", "crash", "safety", "feature", "account"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "deviceInfo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reporterId", "category", "description", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -470,6 +513,10 @@
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/UserReview" },
       "description": "Post-session ratings and reviews referencing a completed charging session."
+    },
+    "/bug_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/BugReport" },
+      "description": "Owner-scoped bug, safety, and feedback reports."
     }
   }
 }

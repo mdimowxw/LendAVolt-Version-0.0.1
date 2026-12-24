@@ -53,8 +53,21 @@ export interface PrivateAccountSettings {
   email?: string;
   tosAccepted: boolean;
   locationSharingEnabled: boolean;
+  blockedUserIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export type BugReportCategory = 'bug' | 'crash' | 'safety' | 'feature' | 'account';
+
+export interface BugReport {
+  id: string;
+  reporterId: string;
+  category: BugReportCategory;
+  description: string;
+  deviceInfo?: string;
+  status: 'open';
+  createdAt?: unknown;
 }
 
 export interface PowerRequest {
